@@ -1,0 +1,9 @@
+{
+  "appId": "com.example.tradealert",
+  "appName": "Trade Alert",
+  "webDir": "www",
+  "server": {
+    "url": "https://YOUR-SITE-ADDRESS-HERE",
+    "cleartext": false
+  }
+}
