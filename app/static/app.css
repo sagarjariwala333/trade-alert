@@ -116,3 +116,12 @@ summary{cursor:pointer;margin:8px 0;font-size:14px}
 .bt-prog{margin-top:10px}.bt-prog i{background:var(--accent);width:0}
 input[type=date]{width:100%;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font:inherit;font-size:16px;margin:4px 0 10px}
 a.btn{text-decoration:none;display:inline-flex;align-items:center}
+
+.tabhead{display:flex;align-items:center;gap:2px;font-weight:600;margin:2px 0 8px}
+button.tip{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;margin:0 2px 0 4px;padding:0;border:1px solid var(--mute);border-radius:50%;background:transparent;color:var(--mute);font:italic 700 12px/1 Georgia,serif;cursor:pointer;vertical-align:middle;position:relative}
+button.tip::after{content:"";position:absolute;left:-12px;right:-12px;top:-12px;bottom:-12px}
+button.tip[aria-expanded="true"]{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.tipbox{position:absolute;z-index:50;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:13px;line-height:1.4;box-shadow:0 4px 18px rgba(0,0,0,.2)}
+
+.disclaimer{position:sticky;top:0;z-index:60;background:#C62828;color:#fff;font-size:12px;line-height:1.35;text-align:center;padding:6px 12px;padding-top:calc(6px + env(safe-area-inset-top))}
+body:has(>.disclaimer){padding-top:0}

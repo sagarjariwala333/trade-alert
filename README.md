@@ -35,7 +35,7 @@ past-data probabilities and an AI web forecast. It does not trade and holds no e
 | `APP_NAME` | default `Trade Alert` |
 | `CONTACT_EMAIL` | shown on the notice page (optional) |
 | `ALLOWED_TIMEFRAMES` | default all of 1m to 1d. 1m, 3m and 5m download a lot of history when first used. |
-| `MAX_PAIRS_PER_USER`, `MAX_TFS_PER_USER` | default 5 and 6 |
+| `MAX_PAIRS_PER_USER`, `MAX_TFS_PER_USER` | default 5 and 7 (7 = 15m, 30m, 1h, 4h, 8h, 12h, 1d all at once) |
 | `MAX_USERS` | cap on sign-ups, default 0 = no cap |
 | `WEB_FORECAST_ON` | `0` turns the AI forecast off for everybody |
 | `WEB_CACHE_HOURS` | AI forecast is reused for this long per pair, timeframe and pattern (default 24) |
@@ -80,7 +80,7 @@ past-data probabilities and an AI web forecast. It does not trade and holds no e
 - Alerts: the alert says how many signals formed ("3 Signal Identified"). A tap opens the list for that pair, timeframe and
   close; a tap on a signal opens its page. Link format: `/?s=BTCUSDT&tf=1h&c=<close time in ms>`.
 - Combos and own rules: 12 ready-made combo signals (a pair of signals close together, each with an opposite twin) and, for Basic and Max, rules a person builds (2 or 3 parts). See RULES.md.
-- Common Strategy tab (Max): 59 well-known indicator strategies (41 single, 18 mixes: EMA cross, MACD cross, RSI, Bollinger, Supertrend, Ichimoku, VWAP, Renko and more). Max switches on the ones wanted and gets an alert on each; others see the list and the Request button. Max can change the numbers of every strategy (lengths, levels, window) under its Settings, with Save and Reset to default; each number has a smallest and largest value. The default numbers and the limits are placeholders (RULES.md lists them).
+- Common Strategy tab (Max): 63 strategies (44 single, 19 mixes; they include CRT, Silver Bullet, Power of 3 and Liquidity Sweep + FVG: EMA cross, MACD cross, RSI, Bollinger, Supertrend, Ichimoku, VWAP, Renko and more). Max switches on the ones wanted and gets an alert on each; others see the list and the Request button. Max can change the numbers of every strategy (lengths, levels, window) under its Settings, with Save and Reset to default; each number has a smallest and largest value. The default numbers and the limits are placeholders (RULES.md lists them).
 - Chart tab (all plans for now): candles, bars, line, area, Heikin Ashi and Renko of the pairs and timeframes watched, with the signals marked on the candles. Tapping an alert opens the chart on that signal. Saved layouts (they remember the indicators too). 52 indicators on the chart (20 on the price chart, 32 in panels under it; the standard ones of TradingView), each with numbers the person can change (smallest and largest value for each) and Reset to default; only drawn, never change a signal or alert; not drawn on Renko. Show-only, with the line "what you do with it is your own responsibility" under every chart. Drawn by the app itself (`app/static/chart.js`).
 - Market tab (all plans for now): Watchlist (price, 24h change, 24h volume, RSI 14, trend; sort by any column; tap a pair for its chart), Top movers (gainers, losers, most active, most volatile; 1h, 4h, 24h), Screener (19 filters with numbers the person can change, AND-joined, saved screeners) and Alerts (new 24h high or low, RSI crosses a level, a pair enters a top list, any pair moves more than X%, a new pair matches a saved screener). Looks at all coins on the list, 24h numbers read every 10 seconds, candles of every coin on 1h, 4h and 1d kept apart from the signal candles (`app/market_tools.py`). The Chart tab opens for any coin on the list. Show-only. Plan switches: `market`, `watchlist_pairs`, `market_alerts`, `screeners`; settings `MARKET_TFS`, `MARKET_POLL_SECONDS`, `MARKET_SYNC_SECONDS`, `MARKET_CANDLES_KEEP`.
 - Chart drawings (all plans for now): Trend line, Ray, Horizontal and Vertical line, Rectangle, Fib retracement, Note and Measure on the Chart tab; tap to select, drag to move, change colour, delete. Saved per person and pair, shown on every timeframe. Show-only (`app/drawings.py`, `app/static/chart.js`). Plan switch: `chart_drawings`.
@@ -114,5 +114,3 @@ has the manifest, icons and service worker such tools ask for. iPhone cannot ins
 ## Tests
 `python -m pytest tests -q` runs on SQLite (each test its own file). On PostgreSQL: make an empty database that may be wiped, then
 `TEST_DATABASE_URL=postgresql://user:pass@localhost/pa_test python -m pytest tests -q` (3 tests that build an old SQLite file by hand are skipped).
-#   t r a d e - a l e r t  
- 

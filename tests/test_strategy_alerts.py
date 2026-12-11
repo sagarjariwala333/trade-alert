@@ -206,7 +206,7 @@ def test_the_alert_follows_the_persons_language(monkeypatch):
 def test_web_free_sees_the_list_only():
     cl = client("f@x.com", "free")
     got = cl.get("/api/strategies").get_json()
-    assert got["allowed"] is False and got["on"] == [] and got["hits"] == [] and len(got["items"]) == 59
+    assert got["allowed"] is False and got["on"] == [] and got["hits"] == [] and len(got["items"]) == 63
     assert got["items"][0]["key"] == "ema_price" and got["items"][0]["name"] == "EMA 20: Price Cross" and got["items"][0]["group"] == "single"
     assert got["items"][0]["params"] == [{"name": "length", "label": "EMA length", "default": 20, "min": 2, "max": 500, "kind": "int"}] and got["mine"] == {}
     r = cl.post("/api/strategies", json={"key": "ema_9_21", "enabled": True})
@@ -502,7 +502,7 @@ def test_web_max_saves_and_resets_numbers():
 def test_web_the_spec_covers_every_strategy_and_the_basic_and_free_see_no_numbers():
     cl = client("m@x.com", "max")
     got = cl.get("/api/strategies").get_json()
-    assert len(got["items"]) == 59 and all(it["params"] for it in got["items"])
+    assert len(got["items"]) == 63 and all(it["params"] for it in got["items"])
     for it in got["items"]:
         for p in it["params"]:
             assert set(p) == {"name", "label", "default", "min", "max", "kind"} and p["min"] < p["max"]

@@ -3,13 +3,6 @@
 SHOW ONLY. This service never places orders and holds no exchange keys.
 """
 import os
-from pathlib import Path
-try:
-    from dotenv import load_dotenv
-    # Load .env from project root if it exists
-    load_dotenv(Path(__file__).resolve().parent.parent / ".env")
-except ImportError:
-    pass
 
 # ---- approved by AskMe -------------------------------------------------
 DEFAULT_TIMEFRAMES = ["1h", "4h", "12h", "1d"]      # a new account starts with these; each person can change them
@@ -71,7 +64,7 @@ TOP_PAIRS = 'BTCUSDT,ETHUSDT,BNBUSDT,SOLUSDT,XRPUSDT,DOGEUSDT,ADAUSDT,TRXUSDT,AV
 PAIR_CATALOG = [p.upper() for p in _env_list("PAIR_CATALOG", TOP_PAIRS)]
 ALLOWED_TIMEFRAMES = [t for t in _env_list("ALLOWED_TIMEFRAMES", list(TF_MINUTES)) if t in TF_MINUTES]
 MAX_PAIRS_PER_USER = int(os.environ.get("MAX_PAIRS_PER_USER", "5"))
-MAX_TFS_PER_USER = int(os.environ.get("MAX_TFS_PER_USER", "6"))
+MAX_TFS_PER_USER = int(os.environ.get("MAX_TFS_PER_USER", "7"))
 MAX_USERS = int(os.environ.get("MAX_USERS", "0"))                                # 0 = no limit on sign-ups
 WEB_FORECAST_ON = _env_flag("WEB_FORECAST_ON", True)                             # AI web forecast for everyone
 

@@ -21,6 +21,39 @@ function tx(key, vars) {            // plain text
 }
 function th(key, vars) { return esc(tx(key, vars)); }      // safe to put into HTML
 
+/* info icons: a small "i" button; tapping it shows a short note (texts: tip.* in the language file) */
+var TIPMAP = { 'bt.stop': 'stop', 'bt.target': 'target', 'bt.trail': 'trail', 'bt.hold': 'hold', 'mock.hold': 'hold_mock',
+  'bt.fee': 'feeslip', 'bt.slip': 'feeslip', 'bt.compound': 'compound', 'bt.split': 'split', 'bt.s.win_rate': 'win_rate',
+  'bt.s.pf': 'pf', 'bt.s.max_dd': 'max_dd', 'bt.s.expect_r': 'expect_r', 'mock.margin': 'margin', 'mock.lev': 'lev',
+  'mock.liq': 'liq', 'mock.share': 'share', 'bt.size': 'atr_r', 'metric.open_interest': 'oi', 'metric.funding_rate': 'funding',
+  'metric.long_short_ratio': 'ls', 'metric.cvd_1h': 'cvd' };
+var TIPKEY = { now: 'tip.now', history: 'tip.history', chart: 'tip.chart', alerts: 'tip.alerts', settings: 'tip.settings', stop: 'tip.stop', target: 'tip.target', trail: 'tip.trail', atr_r: 'tip.atr_r', hold: 'tip.hold', feeslip: 'tip.feeslip', compound: 'tip.compound', win_rate: 'tip.win_rate', pf: 'tip.pf', max_dd: 'tip.max_dd', expect_r: 'tip.expect_r', split: 'tip.split', slot: 'tip.slot', margin: 'tip.margin', lev: 'tip.lev', liq: 'tip.liq', hold_mock: 'tip.hold_mock', share: 'tip.share', pairs_tfs: 'tip.pairs_tfs', signals: 'tip.signals', oi: 'tip.oi', funding: 'tip.funding', ls: 'tip.ls', cvd: 'tip.cvd', liqd: 'tip.liqd' };   // each note's word-file key, written out so the language check can see it
+function tip(k) {
+  return '<button type="button" class="tip" data-act="tip" data-tip="' + esc(k) + '" aria-label="' + th('tip.aria') + '" aria-expanded="false">i</button>';
+}
+function thl(key) { return th(key) + (TIPMAP[key] ? tip(TIPMAP[key]) : ''); }   // a label with its icon
+function tabHead(k) { return '<div class="tabhead"><span>' + th('nav.' + k) + '</span>' + tip(k) + '</div>'; }
+function tipClose() {
+  var b = document.getElementById('tipbox');
+  if (b) b.remove();
+  Array.prototype.forEach.call(document.querySelectorAll('button.tip[aria-expanded="true"]'), function (x) { x.setAttribute('aria-expanded', 'false'); });
+}
+function tipToggle(btn) {
+  var was = btn.getAttribute('aria-expanded') === 'true';
+  tipClose();
+  if (was) return;
+  var box = document.createElement('div');
+  box.id = 'tipbox'; box.className = 'tipbox'; box.setAttribute('role', 'note');
+  box.textContent = tx(TIPKEY[btn.dataset.tip]);
+  document.body.appendChild(box);
+  var r = btn.getBoundingClientRect(), vw = document.documentElement.clientWidth, w = Math.min(280, vw - 24);
+  box.style.width = w + 'px';
+  var left = Math.max(12, Math.min(r.left + window.pageXOffset - w / 2 + r.width / 2, vw - w - 12));
+  box.style.left = left + 'px';
+  box.style.top = (r.bottom + window.pageYOffset + 6) + 'px';
+  btn.setAttribute('aria-expanded', 'true');
+}
+
 async function loadDict(code) {
   var r = await fetch('/i18n/' + encodeURIComponent(code) + '.json', { credentials: 'same-origin' });
   if (!r.ok) throw new Error('no language file');
@@ -51,7 +84,11 @@ async function setupLang() {
 function setMain(html) {
   var el = $('#main');
   if (!el) return;
+  var ob = document.querySelector('button.tip[aria-expanded="true"]'), ok = null, oi = 0;   // keep an open note open through a redraw
+  if (ob) { ok = ob.dataset.tip; oi = Array.prototype.indexOf.call(document.querySelectorAll('button.tip[data-tip="' + ok + '"]'), ob); }
+  tipClose();
   el.innerHTML = html;
+  if (ok) { var again = document.querySelectorAll('button.tip[data-tip="' + ok + '"]')[oi]; if (again) tipToggle(again); }
   startSlider();
   Array.prototype.forEach.call(el.querySelectorAll('.bar i[data-w]'), function (i) {
     var w = parseFloat(i.getAttribute('data-w'));
@@ -248,7 +285,7 @@ function pageView() {
   if (g.idx != null) return detailView(g.a, g.idx);
   return backBtn() + chartBtn(g.a) + card(g.a.symbol, g.a.tf, g.a, null);
 }
-function drawNow() { setMain(S.page ? pageView() : nowView()); }
+function drawNow() { setMain(S.page ? pageView() : tabHead('now') + nowView()); }
 async function openClose(sym, tf, ct) {
   if (!S.me || (S.me.ack && S.me.ack.needed) || S.me.pairs.indexOf(sym) < 0) return;
   try {
@@ -595,14 +632,14 @@ function sideBar(label1, label2, ratio) {
   var p = Math.round(ratio / (1 + ratio) * 100);
   return '<div class="det">' + esc(label1) + ' ' + p + '% · ' + esc(label2) + ' ' + (100 - p) + '%</div><meter min="0" max="100" value="' + p + '"></meter>';
 }
-function futRow(name, body) { return '<div class="pat"><div><span class="n">' + th(name) + '</span></div>' + body + '</div>'; }
+function futRow(name, body) { return '<div class="pat"><div><span class="n">' + thl(name) + '</span></div>' + body + '</div>'; }
 function futCard(sym, d) {
   var v = d.values || {};
   if (!d.ts) return '<div class="card"><h2>' + esc(sym) + '</h2><p class="note">' + th('fut.none') + '</p></div>';
   var fund = v.funding_rate == null ? th('fut.na') : esc(mval('funding_rate', v.funding_rate)) +
     (d.next_funding ? ' <span class="note">' + th('fut.next', { time: new Date(d.next_funding).toLocaleTimeString() }) + '</span>' : '');
   var cvd = v.cvd_1h == null ? th('fut.na') : (v.cvd_1h >= 0 ? '▲ ' : '▼ ') + esc(mval('cvd_1h', v.cvd_1h)) + ' <span class="note">' + th(v.cvd_1h >= 0 ? 'fut.up' : 'fut.down') + '</span>';
-  var liq = d.liq ? '<div class="det">' + th('fut.liq_line', { l: mval('liq_long', d.liq.long), s: mval('liq_short', d.liq.short) }) + '</div>' : '';
+  var liq = d.liq ? '<div class="det">' + th('fut.liq_line', { l: mval('liq_long', d.liq.long), s: mval('liq_short', d.liq.short) }) + tip('liqd') + '</div>' : '';
   return '<div class="card"><h2>' + esc(sym) + '</h2>' +
     futRow('metric.open_interest', '<div>' + esc(mval('open_interest', v.open_interest)) + '</div>') +
     futRow('metric.funding_rate', '<div>' + fund + '</div>') +
@@ -967,7 +1004,7 @@ function signalsCard() {
   var boxes = sg.choosable.map(function (s) {
     return '<label><input type="checkbox" name="sig" value="' + esc(s) + '"' + (sg.chosen.indexOf(s) >= 0 ? ' checked' : '') + '> ' + esc(s) + '</label>';
   }).join('');
-  return '<div class="card"><h2>' + th('settings.signals.title') + '</h2><p class="note">' + th('settings.signals.fixed', { list: sg.fixed.join(', ') }) + '</p>' +
+  return '<div class="card"><h2>' + th('settings.signals.title') + tip('signals') + '</h2><p class="note">' + th('settings.signals.fixed', { list: sg.fixed.join(', ') }) + '</p>' +
     '<p class="note">' + th('settings.signals.pick', { n: sg.slots }) + '</p><div class="checks">' + boxes + '</div>' +
     '<div class="btns"><button class="btn" data-act="save-signals">' + th('settings.save') + '</button></div><div id="msg2" role="status"></div></div>';
 }
@@ -1013,7 +1050,7 @@ function settingsView() {
     return '<label><input type="checkbox" name="tf" value="' + esc(t) + '"' + (m.tfs.indexOf(t) >= 0 ? ' checked' : '') + '> ' + esc(t) + '</label>';
   }).join('');
   var plan = '<p class="note">' + th('settings.plan', { plan: m.plan.label }) + (m.plan.max_tf ? ' ' + th('settings.plan.max_tf', { tf: m.plan.max_tf }) : '') + '</p>';
-  return '<div class="card"><h2>' + th('settings.watch.title') + '</h2>' + plan + '<p class="note">' + th('settings.watch.pairs', { n: c.max_pairs }) + '</p><div class="checks">' + pairs + '</div>' +
+  return '<div class="card"><h2>' + th('settings.watch.title') + '</h2>' + plan + '<p class="note">' + th('settings.watch.pairs', { n: c.max_pairs }) + tip('pairs_tfs') + '</p><div class="checks">' + pairs + '</div>' +
     '<p class="note">' + th('settings.watch.tfs', { n: c.max_tfs }) + '</p><div class="checks">' + tfs + '</div>' +
     '<div class="btns"><button class="btn" data-act="save-prefs">' + th('settings.save') + '</button></div><div id="msg" role="status"></div></div>' +
     signalsCard() +
@@ -1235,7 +1272,7 @@ async function renderMain() {
   if (!el || !S.me) return;
   try {
     if (S.tab === 'now') { drawNow(); }
-    else if (S.tab === 'history') { setMain(await historyView()); }
+    else if (S.tab === 'history') { setMain(tabHead('history') + (await historyView())); }
     else if (S.tab === 'live') { setMain(await liveView()); }
     else if (S.tab === 'futures') { setMain(await futuresView()); }
     else if (S.tab === 'whales') { setMain(await whalesView()); }
@@ -1243,13 +1280,13 @@ async function renderMain() {
     else if (S.tab === 'calendar') { setMain(await calendarView()); }
     else if (S.tab === 'rules') { setMain(await rulesView()); }
     else if (S.tab === 'strategy') { setMain(await strategyView()); }
-    else if (S.tab === 'chart') { setMain(await chartView()); mountChart(); }
+    else if (S.tab === 'chart') { setMain(tabHead('chart') + (await chartView())); mountChart(); }
     else if (S.tab === 'market') { setMain(await marketView()); }
     else if (S.tab === 'backtest') { setMain(await backtestView()); btDraw(); }
     else if (S.tab === 'mock') { setMain(await mockView()); mtPoll(); }
     else if (S.tab === 'request') { setMain(requestView()); }
-    else if (S.tab === 'alerts') { await refreshPushLocal(); await loadEmail(); setMain(alertsView()); }
-    else { setMain((await billingCard()) + settingsView()); }
+    else if (S.tab === 'alerts') { await refreshPushLocal(); await loadEmail(); setMain(tabHead('alerts') + alertsView()); }
+    else { setMain(tabHead('settings') + (await billingCard()) + settingsView()); }
   } catch (e) { if (!e.silent) setMain('<p class="err">' + esc(e.message) + '</p>'); }
 }
 
@@ -1328,7 +1365,7 @@ function mt() { if (!S.mock) S.mock = { cat: null, st: null, shared: [], admin: 
 function mtMoney(v) { return v === null || v === undefined ? '–' : Number(v).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
 function mtSigned(v) { return v === null || v === undefined ? '–' : (v > 0 ? '+' : '') + mtMoney(v); }
 function mtPx(v) { return v === null || v === undefined ? '–' : px(v); }
-function mtStat(labelKey, html, cls) { return '<div class="stat"><span>' + th(labelKey) + '</span><b class="' + (cls || '') + '">' + html + '</b></div>'; }
+function mtStat(labelKey, html, cls) { return '<div class="stat"><span>' + thl(labelKey) + '</span><b class="' + (cls || '') + '">' + html + '</b></div>'; }
 function mtSourceOf(f) {
   if (f.kind === 'strategy') {
     var p = {}, mine = f.sparams[f.skey] || {};
@@ -1369,8 +1406,8 @@ function mtRead() {
 }
 function mtDist(key, labelKey, o, modes) {
   var id = 'mt-o-' + key;
-  return '<div class="cols"><div><label class="sub" for="' + id + '_mode">' + th(labelKey) + '</label><select id="' + id + '_mode">' + btOpt(modes, o[key + '_mode'], function (v) { return tx(BT_DIST[v]); }) + '</select></div>' +
-    '<div>' + btNum(id, th('bt.size'), o[key], '') + '</div></div>';
+  return '<div class="cols"><div><label class="sub" for="' + id + '_mode">' + thl(labelKey) + '</label><select id="' + id + '_mode">' + btOpt(modes, o[key + '_mode'], function (v) { return tx(BT_DIST[v]); }) + '</select></div>' +
+    '<div>' + btNum(id, thl('bt.size'), o[key], '') + '</div></div>';
 }
 function mtFormHtml() {
   var m = mt(), e = m.edit, f = e.f, c = m.cat, o = f.o, src = '';
@@ -1395,27 +1432,27 @@ function mtFormHtml() {
     }) + '</select>' : '<p class="note">' + th('bt.no_rules') + '</p>';
   }
   var kinds = ['signal'].concat(c.strategies.length ? ['strategy'] : [], ['rule']);
-  return '<div class="card"><h2>' + th('mock.slot', { n: f.slot }) + '</h2>' +
+  return '<div class="card"><h2>' + th('mock.slot', { n: f.slot }) + tip('slot') + '</h2>' +
     '<label class="sub" for="mt-name">' + th('mock.name') + '</label><input type="text" id="mt-name" maxlength="' + c.name_max + '" autocomplete="off" value="' + esc(f.name) + '">' +
     '<div class="cols"><div><label class="sub" for="mt-sym">' + th('bt.pair') + '</label><select id="mt-sym">' + btOpt(c.own_pairs, f.symbol, function (v) { return v; }) + '</select></div>' +
     '<div><label class="sub" for="mt-tf">' + th('bt.tf') + '</label><select id="mt-tf">' + btOpt(c.own_tfs, f.tf, function (v) { return v; }) + '</select></div></div>' +
     '<label class="sub" for="mt-kind">' + th('mock.source') + '</label><select id="mt-kind" data-act="mt-redraw">' + btOpt(kinds, f.kind, function (v) { return tx(BT_KIND[v]); }) + '</select>' + src +
     '<hr class="sep"><h3>' + th('mock.money') + '</h3>' +
     (f.isNew ? btNum('mt-balance', th('mock.balance'), f.balance, '(' + c.bounds.balance[0] + ' – ' + c.bounds.balance[1] + ')') : '') +
-    btNum('mt-o-margin', th('mock.margin'), o.margin, '(' + c.bounds.margin[0] + ' – ' + c.bounds.margin[1] + ')') +
-    btNum('mt-o-lev', th('mock.lev'), o.lev, '(' + c.bounds.lev[0] + ' – ' + c.bounds.lev[1] + ')') +
-    btNum('mt-o-fee_pct', th('bt.fee'), o.fee_pct, '(0 – ' + c.bounds.fee_pct[1] + ')') + btNum('mt-o-slip_pct', th('bt.slip'), o.slip_pct, '(0 – ' + c.bounds.slip_pct[1] + ')') +
+    btNum('mt-o-margin', thl('mock.margin'), o.margin, '(' + c.bounds.margin[0] + ' – ' + c.bounds.margin[1] + ')') +
+    btNum('mt-o-lev', thl('mock.lev'), o.lev, '(' + c.bounds.lev[0] + ' – ' + c.bounds.lev[1] + ')') +
+    btNum('mt-o-fee_pct', thl('bt.fee'), o.fee_pct, '(0 – ' + c.bounds.fee_pct[1] + ')') + btNum('mt-o-slip_pct', thl('bt.slip'), o.slip_pct, '(0 – ' + c.bounds.slip_pct[1] + ')') +
     '<hr class="sep"><h3>' + th('bt.trade') + '</h3>' +
     '<label class="sub" for="mt-o-side">' + th('bt.side') + '</label><select id="mt-o-side">' + btOpt(c.sides, o.side, function (v) { return tx(BT_SIDE[v]); }) + '</select>' +
     mtDist('sl', 'bt.stop', o, c.sl_modes) + mtDist('tp', 'bt.target', o, c.tp_modes) + mtDist('trail', 'bt.trail', o, c.tr_modes) +
-    btNum('mt-o-hold', th('mock.hold'), o.hold, '(' + c.bounds.hold[0] + ' – ' + c.bounds.hold[1] + ')') +
+    btNum('mt-o-hold', thl('mock.hold'), o.hold, '(' + c.bounds.hold[0] + ' – ' + c.bounds.hold[1] + ')') +
     '<label class="line"><input type="checkbox" id="mt-o-opposite"' + (o.opposite ? ' checked' : '') + '> ' + th('bt.opposite') + '</label>' +
     '<hr class="sep"><h3>' + th('mock.alerts') + '</h3>' +
     '<label class="line"><input type="checkbox" id="mt-o-alert_open"' + (o.alert_open ? ' checked' : '') + '> ' + th('mock.alert_open') + '</label>' +
     '<label class="line"><input type="checkbox" id="mt-o-alert_close"' + (o.alert_close ? ' checked' : '') + '> ' + th('mock.alert_close') + '</label>' +
     '<hr class="sep"><h3>' + th('mock.sharing') + '</h3>' +
     (f.kind === 'rule' ? '<p class="note">' + th('mock.share_rule') + '</p>' : '') +
-    '<label class="line"><input type="checkbox" id="mt-share" data-act="mt-redraw"' + (f.share && f.kind !== 'rule' ? ' checked' : '') + (f.kind === 'rule' ? ' disabled' : '') + '> ' + th('mock.share') + '</label>' +
+    '<label class="line"><input type="checkbox" id="mt-share" data-act="mt-redraw"' + (f.share && f.kind !== 'rule' ? ' checked' : '') + (f.kind === 'rule' ? ' disabled' : '') + '> ' + thl('mock.share') + '</label>' +
     '<label class="line"><input type="checkbox" id="mt-show"' + (f.show && f.share && f.kind !== 'rule' ? ' checked' : '') + (f.share && f.kind !== 'rule' ? '' : ' disabled') + '> ' + th('mock.show') + '</label>' +
     '<div id="msg" class="err" role="alert"></div>' +
     '<div class="btns"><button class="btn" data-act="mt-save">' + th('mock.save') + '</button><button class="btn alt" data-act="mt-cancel">' + th('mock.cancel') + '</button></div></div>';
@@ -1452,7 +1489,7 @@ function mtSlotHtml(n) {
   if (!s) return '<div class="card"><h2>' + th('mock.slot', { n: n }) + '</h2><p class="note">' + th('mock.empty') + '</p>' + (m.st.accepted ? '<div class="btns"><button class="btn" data-act="mt-new" data-slot="' + n + '">' + th('mock.setup') + '</button></div>' : '') + '</div>';
   var status = !s.active ? th('mock.status.paused') : s.on_list ? th('mock.status.running') : th('mock.status.off_list', { pair: s.symbol, tf: s.tf });
   var asking = m.ask && m.ask.slot === n;
-  return '<div class="card"><h2>' + th('mock.slot', { n: n }) + (s.name ? ': ' + esc(s.name) : '') + '</h2>' +
+  return '<div class="card"><h2>' + th('mock.slot', { n: n }) + (s.name ? ': ' + esc(s.name) : '') + tip('slot') + '</h2>' +
     '<p class="note">' + esc(s.symbol + ' ' + s.tf) + ' · ' + esc(s.source_text) + (s.source.kind === 'strategy' ? ' · ' + th(s.tailored ? 'mock.tailored' : 'mock.fixed') : '') + ' · ' + status +
     (s.share ? ' · ' + th(s.show_results ? 'mock.shared_results' : 'mock.shared_only') : '') + '</p>' +
     '<div class="stats">' + mtStat('mock.balance_now', esc(mtMoney(s.balance)), btCls(s.balance - s.start_balance)) + mtStat('mock.balance_start', esc(mtMoney(s.start_balance))) +
@@ -1648,8 +1685,8 @@ function btNum(id, label, val, hint) {
 }
 function btDist(key, labelKey, f, cat, modes) {
   var o = f.o, id = 'bt-o-' + key;
-  return '<div class="cols"><div><label class="sub" for="' + id + '_mode">' + th(labelKey) + '</label><select id="' + id + '_mode">' + btOpt(modes, o[key + '_mode'], function (v) { return tx(BT_DIST[v]); }) + '</select></div>' +
-    '<div>' + btNum(id, th('bt.size'), o[key], '') + '</div></div>';
+  return '<div class="cols"><div><label class="sub" for="' + id + '_mode">' + thl(labelKey) + '</label><select id="' + id + '_mode">' + btOpt(modes, o[key + '_mode'], function (v) { return tx(BT_DIST[v]); }) + '</select></div>' +
+    '<div>' + btNum(id, thl('bt.size'), o[key], '') + '</div></div>';
 }
 function btFormHtml() {
   var b = bt(), f = b.f, c = b.cat, o = f.o, src = '';
@@ -1681,18 +1718,18 @@ function btFormHtml() {
     '<label class="sub" for="bt-kind">' + th('bt.test') + '</label><select id="bt-kind" data-act="bt-redraw">' + btOpt(kinds, f.kind, function (v) { return tx(BT_KIND[v]); }) + '</select>' + src +
     '<hr class="sep"><h3>' + th('bt.trade') + '</h3>' +
     '<label class="sub" for="bt-o-side">' + th('bt.side') + '</label><select id="bt-o-side">' + btOpt(c.sides, o.side, function (v) { return tx(BT_SIDE[v]); }) + '</select>' +
-    btNum('bt-o-hold', th('bt.hold'), o.hold, '(' + c.bounds.hold[0] + ' – ' + c.bounds.hold[1] + ')') +
+    btNum('bt-o-hold', thl('bt.hold'), o.hold, '(' + c.bounds.hold[0] + ' – ' + c.bounds.hold[1] + ')') +
     btDist('sl', 'bt.stop', f, c, c.sl_modes) + btDist('tp', 'bt.target', f, c, c.tp_modes) + btDist('trail', 'bt.trail', f, c, c.tr_modes) +
     '<label class="line"><input type="checkbox" id="bt-o-opposite"' + (o.opposite ? ' checked' : '') + '> ' + th('bt.opposite') + '</label>' +
     '<hr class="sep"><h3>' + th('bt.money') + '</h3>' +
     '<label class="sub" for="bt-o-mode">' + th('bt.mode') + '</label><select id="bt-o-mode">' + btOpt(c.modes, o.mode, function (v) { return tx(BT_MODE[v]); }) + '</select>' +
     btNum('bt-o-size_pct', th('bt.size_pct'), o.size_pct, '(' + c.bounds.size_pct[0] + ' – ' + c.bounds.size_pct[1] + ')') +
-    '<label class="line"><input type="checkbox" id="bt-o-compound"' + (o.compound ? ' checked' : '') + '> ' + th('bt.compound') + '</label>' +
-    btNum('bt-o-fee_pct', th('bt.fee'), o.fee_pct, '(0 – ' + c.bounds.fee_pct[1] + ')') + btNum('bt-o-slip_pct', th('bt.slip'), o.slip_pct, '(0 – ' + c.bounds.slip_pct[1] + ')') +
+    '<label class="line"><input type="checkbox" id="bt-o-compound"' + (o.compound ? ' checked' : '') + '> ' + thl('bt.compound') + '</label>' +
+    btNum('bt-o-fee_pct', thl('bt.fee'), o.fee_pct, '(0 – ' + c.bounds.fee_pct[1] + ')') + btNum('bt-o-slip_pct', thl('bt.slip'), o.slip_pct, '(0 – ' + c.bounds.slip_pct[1] + ')') +
     '<hr class="sep"><h3>' + th('bt.range') + '</h3>' +
     '<div class="cols"><div><label class="sub" for="bt-from">' + th('bt.from') + '</label><input type="date" id="bt-from" value="' + esc(f.from) + '"></div>' +
     '<div><label class="sub" for="bt-to">' + th('bt.to') + '</label><input type="date" id="bt-to" value="' + esc(f.to) + '"></div></div>' +
-    '<label class="sub" for="bt-o-split_pct">' + th('bt.split') + '</label><select id="bt-o-split_pct">' + btOpt(splits, o.split_pct, function (v) { return v ? tx('bt.split_at', { n: v }) : tx('bt.split_off'); }) + '</select>' +
+    '<label class="sub" for="bt-o-split_pct">' + thl('bt.split') + '</label><select id="bt-o-split_pct">' + btOpt(splits, o.split_pct, function (v) { return v ? tx('bt.split_at', { n: v }) : tx('bt.split_off'); }) + '</select>' +
     '<label class="line"><input type="checkbox" id="bt-o-sweep"' + (o.sweep ? ' checked' : '') + '> ' + th('bt.sweep') + '</label>' +
     '<div id="msg" class="err" role="alert"></div>' +
     '<div class="btns"><button class="btn" data-act="bt-run"' + (b.busy ? ' disabled' : '') + '>' + th('bt.run') + '</button></div>' +
@@ -1711,7 +1748,7 @@ function btSavedHtml() {
 }
 function btTable(rows, labeler) {
   if (!rows || !rows.length) return '<p class="note">' + th('bt.none') + '</p>';
-  return '<div class="tablewrap"><table class="mk"><tr><th></th><th class="r">' + th('bt.s.trades') + '</th><th class="r">' + th('bt.s.win_rate') + '</th><th class="r">' + th('bt.s.avg') + '</th><th class="r">' + th('bt.col.sum') + '</th><th class="r">' + th('bt.s.pf') + '</th></tr>' +
+  return '<div class="tablewrap"><table class="mk"><tr><th></th><th class="r">' + th('bt.s.trades') + '</th><th class="r">' + thl('bt.s.win_rate') + '</th><th class="r">' + th('bt.s.avg') + '</th><th class="r">' + th('bt.col.sum') + '</th><th class="r">' + thl('bt.s.pf') + '</th></tr>' +
     rows.map(function (r) {
       return '<tr><td>' + esc(labeler(r.key)) + '</td><td class="r">' + r.trades + '</td><td class="r">' + btFmt(r.win_rate, 1) + '</td><td class="r ' + btCls(r.avg_pct) + '">' + btFmt(r.avg_pct, 2) + '</td><td class="r ' + btCls(r.sum_pct) + '">' + btFmt(r.sum_pct, 2) + '</td><td class="r">' + btFmt(r.profit_factor, 2) + '</td></tr>';
     }).join('') + '</table></div>';
@@ -1721,7 +1758,7 @@ function btStatsHtml(s) {
     var v = s[d[1]], txt = btFmt(v, d[2]);
     if (v !== null && v !== undefined && ['win_rate', 'avg_pct', 'return_pct', 'buy_hold_pct', 'max_dd_pct', 'best_pct', 'worst_pct', 'avg_win_pct', 'avg_loss_pct', 'exposure_pct'].indexOf(d[1]) >= 0) txt += '%';
     var cls = ['avg_pct', 'return_pct', 'buy_hold_pct', 'best_pct', 'worst_pct', 'avg_win_pct', 'avg_loss_pct', 'expectancy_r'].indexOf(d[1]) >= 0 ? btCls(v) : '';
-    return '<div class="stat"><span>' + th(d[0]) + '</span><b class="' + cls + '">' + esc(txt) + '</b></div>';
+    return '<div class="stat"><span>' + thl(d[0]) + '</span><b class="' + cls + '">' + esc(txt) + '</b></div>';
   }).join('') + '</div>';
 }
 function btMiniHtml(titleKey, s) {
@@ -1738,7 +1775,7 @@ function btResultHtml(r) {
     '<div class="btns"><a class="btn alt" href="/api/backtest/csv?id=' + encodeURIComponent(b.jid) + '" download>' + th('bt.csv') + '</a></div></div>';
   if (r.split) html += '<div class="card"><h2>' + th('bt.split_title') + '</h2><p class="note">' + th('bt.split_help') + '</p>' + btMiniHtml(th('bt.in_sample'), r.split['in']) + btMiniHtml(th('bt.out_sample'), r.split.out) + '</div>';
   if (r.sweep) {
-    html += '<div class="card"><h2>' + th('bt.sweep_title') + '</h2><div class="tablewrap"><table class="mk"><tr><th>' + th('bt.hold') + '</th><th class="r">' + th('bt.s.trades') + '</th><th class="r">' + th('bt.s.win_rate') + '</th><th class="r">' + th('bt.s.avg') + '</th><th class="r">' + th('bt.s.return') + '</th><th class="r">' + th('bt.s.pf') + '</th><th class="r">' + th('bt.s.max_dd') + '</th></tr>' +
+    html += '<div class="card"><h2>' + th('bt.sweep_title') + '</h2><div class="tablewrap"><table class="mk"><tr><th>' + thl('bt.hold') + '</th><th class="r">' + th('bt.s.trades') + '</th><th class="r">' + thl('bt.s.win_rate') + '</th><th class="r">' + th('bt.s.avg') + '</th><th class="r">' + th('bt.s.return') + '</th><th class="r">' + thl('bt.s.pf') + '</th><th class="r">' + thl('bt.s.max_dd') + '</th></tr>' +
       r.sweep.map(function (w) {
         return '<tr><td>' + w.hold + '</td><td class="r">' + w.trades + '</td><td class="r">' + btFmt(w.win_rate, 1) + '</td><td class="r ' + btCls(w.avg_pct) + '">' + btFmt(w.avg_pct, 2) + '</td><td class="r ' + btCls(w.return_pct) + '">' + btFmt(w.return_pct, 2) + '</td><td class="r">' + btFmt(w.profit_factor, 2) + '</td><td class="r">' + btFmt(w.max_dd_pct, 1) + '</td></tr>';
       }).join('') + '</table></div></div>';
@@ -2053,10 +2090,15 @@ async function act(name, el) {
 }
 
 document.addEventListener('click', function (e) {
+  var tp = e.target.closest('.tip');
+  if (tp) { e.preventDefault(); tipToggle(tp); return; }
+  if (!e.target.closest('#tipbox')) tipClose();
   var t = e.target.closest('[data-act]');
   if (!t || t.tagName === 'INPUT' || t.tagName === 'SELECT') return;
   act(t.dataset.act, t);
 });
+document.addEventListener('keydown', function (e) { if (e.key === 'Escape') tipClose(); });
+window.addEventListener('resize', tipClose);
 document.addEventListener('input', function (e) { if (e.target && e.target.id === 'draw-text' && S.chart) S.chart.dtext = e.target.value; });
 document.addEventListener('change', async function (e) {
   var t = e.target;

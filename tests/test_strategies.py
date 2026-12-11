@@ -9,6 +9,7 @@ from app import indicators as I, scan, strat_math as M, strategies as S
 from app.engine import Ctx
 
 CT = 1_800_000_000_000
+NEW = {"crt", "silver_bullet", "power_of_3"}          # tested in test_strategies_price_action.py
 REUSED = {"golden_cross", "stoch_rsi", "bollinger_bounce", "bollinger_squeeze", "donchian", "ichimoku", "supertrend", "parabolic_sar",
           "williams_r", "awesome", "anchored_vwap", "value_area", "ttm_squeeze"}
 
@@ -41,15 +42,15 @@ def P(key, **kw):
 
 # ---------------------------------------------------------------- the list
 def test_the_list_is_what_we_say_it_is():
-    assert len(S.SPECS) == 59 == len(S.KEYS) == len(set(S.KEYS)) and len(S.SINGLE_KEYS) == 41 and len(S.MIX_KEYS) == 18
+    assert len(S.SPECS) == 63 == len(S.KEYS) == len(set(S.KEYS)) and len(S.SINGLE_KEYS) == 44 and len(S.MIX_KEYS) == 19
     cat = S.catalog()
     assert [c["key"] for c in cat] == S.KEYS
-    assert {c["group"] for c in cat} == {"single", "mix"} and sum(c["group"] == "mix" for c in cat) == 18
+    assert {c["group"] for c in cat} == {"single", "mix"} and sum(c["group"] == "mix" for c in cat) == 19
     for c in cat:
         assert c["name"].strip() and 10 < len(c["text"]) <= 220 and c["text"].endswith((".", ")"))
         assert c["params"], c["key"]                                   # every strategy has numbers to change
-    assert len({c["name"] for c in cat}) == 59
-    assert S.NAME["ema_9_21"] == "EMA Cross 9/21" and S.KEYS[0] == "ema_price" and S.KEYS[-1] == "mix_obv_trend"
+    assert len({c["name"] for c in cat}) == 63
+    assert S.NAME["ema_9_21"] == "EMA Cross 9/21" and S.KEYS[0] == "ema_price" and S.KEYS[-1] == "mix_sweep_fvg"
     assert all(k.startswith("mix_") for k in S.MIX_KEYS) and not any(k.startswith("mix_") for k in S.SINGLE_KEYS)
     assert S.SINGLE_KEYS + S.MIX_KEYS == S.KEYS
 
@@ -87,7 +88,7 @@ def test_every_setting_is_sane():
             assert p.lo <= p.default <= p.hi, (k, p.name)
             assert isinstance(p.default, int) == (p.kind == "int")
             if p.kind == "int":
-                assert p.hi <= 500 and (p.lo >= 1 or p.hi < 0), (k, p.name)     # a length can never be 0 or huge (only the negative Williams levels go below 1)
+                assert p.hi <= 500 and (p.lo >= 1 or p.hi < 0 or (k, p.name) == ("silver_bullet", "start")), (k, p.name)     # a length can never be 0 or huge (only the negative Williams levels go below 1)
         d = S.defaults(k)
         assert S.clean_params(k, {}) == d == S.clean_params(k, None) == S.clean_params(k, d)    # the defaults pass their own checks
         assert json.loads(S.canon(d)) == d
@@ -261,11 +262,13 @@ def test_each_calculated_strategy_matches_a_plain_loop(big):
         want = masked(big, ref)
         g = got(big, key)
         assert g == want, (key, [j for j in range(big.n) if g[j] != want[j]][:5])
-    assert set(R) == set(S.SINGLE_KEYS) - REUSED
+    assert set(R) == set(S.SINGLE_KEYS) - REUSED - NEW
 
 
 def test_every_single_strategy_fires_both_ways_on_a_long_series(big):
     for k in S.SINGLE_KEYS:
+        if k in NEW:                                       # price-action and time ones: tested on built candles in test_strategies_price_action.py
+            continue
         evs = got(big, k)
         assert 1 in evs and -1 in evs, k
 
@@ -416,6 +419,8 @@ def test_changing_a_number_changes_the_answer_for_the_other_strategies_too(big):
     """Not a loop reference, but every strategy must react to its numbers (some number, set to its far end, changes the answers)."""
     reacts, tried = {}, {}
     for k in S.SINGLE_KEYS:
+        if k in NEW:
+            continue
         base = got(big, k)
         for p in S.SPECS[k]["params"]:
             for edge in (p.lo, p.hi):
@@ -426,7 +431,7 @@ def test_changing_a_number_changes_the_answer_for_the_other_strategies_too(big):
                 tried.setdefault(k, set()).add(p.name)
                 if got(big, k, cp) != base:
                     reacts.setdefault(k, set()).add(p.name)
-    missing = {k: [p.name for p in S.SPECS[k]["params"]] for k in S.SINGLE_KEYS if k not in reacts}
+    missing = {k: [p.name for p in S.SPECS[k]["params"]] for k in S.SINGLE_KEYS if k not in reacts and k not in NEW}
     assert not missing, missing
     for k in S.SINGLE_KEYS:                                                  # and each number matters (some are tied to a level that never trips; list them)
         dead = tried.get(k, set()) - reacts.get(k, set())
@@ -640,7 +645,8 @@ def test_obv_plus_trendline_break(monkeypatch):
 
 def test_every_mix_has_a_test():
     covered = {m[0] for m in STATE_MIXES} | {m[0] for m in PRICE_MIXES} | {
-        "mix_bollinger_rsi", "mix_squeeze_volume", "mix_ttm_momentum", "mix_rsidiv_sr", "mix_donchian_atr", "mix_obv_trend"}
+        "mix_bollinger_rsi", "mix_squeeze_volume", "mix_ttm_momentum", "mix_rsidiv_sr", "mix_donchian_atr", "mix_obv_trend",
+        "mix_sweep_fvg"}              # (this one in test_strategies_price_action.py)
     assert covered == set(S.MIX_KEYS)
 
 
@@ -721,7 +727,7 @@ def test_the_mix_numbers_of_each_mix_reach_their_calculations(monkeypatch):
         p = S.defaults(k)
         sc.calls.clear()
         S.mix_true(sc.ctx, k, I0, 1, p)
-        assert sc.calls or k in ("mix_rsidiv_sr",), k
+        assert sc.calls or k in ("mix_rsidiv_sr", "mix_sweep_fvg"), k
 
 
 # ---------------------------------------------------------------- what fires with settings
