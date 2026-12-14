@@ -38,7 +38,7 @@ def test_cap_function():
     assert plans.cap({}, "max_pairs", 7) == 7
 
 
-@pytest.mark.parametrize("plan,pairs,tfs", [("free", 2, 2), ("basic", 5, 4), ("max", 8, 6)])
+@pytest.mark.parametrize("plan,pairs,tfs", [("free", 2, 2), ("basic", 8, 4), ("max", 8, 6)])
 def test_the_most_each_plan_may_save(plan, pairs, tfs):
     u = mk(plan)
     tf_pool = ["15m", "30m", "1h", "2h", "4h", "1d"] if plan != "free" else ["5m", "15m", "30m", "1h"]
@@ -68,7 +68,7 @@ def test_a_move_down_to_a_smaller_plan_cuts_the_list_without_deleting_it():
     u = mk("max")
     save(u, PAIRS[:6], ["15m", "30m", "1h", "2h", "4h", "1d"])
     d = users.set_plan(u["id"], "basic")
-    assert d["pairs"] == PAIRS[:5] and d["tfs"] == ["15m", "30m", "1h", "2h"]
+    assert d["pairs"] == PAIRS[:6] and d["tfs"] == ["15m", "30m", "1h", "2h"]
     d = users.set_plan(u["id"], "free")
     assert d["pairs"] == PAIRS[:2] and d["tfs"] == ["15m", "30m"]
     d = users.set_plan(u["id"], "max")                                   # and back up: the old choice is still there
@@ -115,9 +115,9 @@ def test_web_shows_and_enforces_the_caps():
     assert r.status_code == 200
     users.set_plan(users.user_by_email("w@x.com")["id"], "basic")
     me = cl.get("/api/me").get_json()
-    assert me["config"]["max_pairs"] == 5 and me["config"]["max_tfs"] == 4
-    assert cl.post("/api/prefs", json={"pairs": PAIRS[:5], "tfs": ["15m", "1h", "2h", "4h"]}).status_code == 200
-    assert cl.post("/api/prefs", json={"pairs": PAIRS[:6], "tfs": ["1h"]}).status_code == 400
+    assert me["config"]["max_pairs"] == 8 and me["config"]["max_tfs"] == 4
+    assert cl.post("/api/prefs", json={"pairs": PAIRS[:8], "tfs": ["15m", "1h", "2h", "4h"]}).status_code == 200
+    assert cl.post("/api/prefs", json={"pairs": PAIRS[:8], "tfs": ["15m", "1h", "2h", "4h", "1d"]}).status_code == 400
     users.set_plan(users.user_by_email("w@x.com")["id"], "max")
     me = cl.get("/api/me").get_json()
     assert me["config"]["max_pairs"] == 8 and me["config"]["max_tfs"] == 6

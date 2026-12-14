@@ -225,8 +225,8 @@ def test_a_paid_person_gets_the_event_and_the_numbers():
     assert notify.calendar_dispatch(NOW, push, tg) == 1
     m = json.loads(decrypt_push(push.posts[0]["data"], priv, auth))
     ev = econ.upcoming(NOW)[0]
-    assert m == {"title": "Economic Event", "body": "CPI m/m (USD) starts in 5 min. Forecast 0.3%, previous 0.4%.", "tag": f"cal-{ev['id']}", "url": "/?tab=calendar"}
-    assert tg.posts[0]["json"]["text"] == f"Economic Event\nCPI m/m (USD) starts in 5 min. Forecast 0.3%, previous 0.4%.\n{config.NOTICE}"
+    assert m == {"title": "Economic Event", "body": "CPI m/m (USD) starts in 5 min. Economists' poll 0.3%, previous 0.4%.", "tag": f"cal-{ev['id']}", "url": "/?tab=calendar"}
+    assert tg.posts[0]["json"]["text"] == f"Economic Event\nCPI m/m (USD) starts in 5 min. Economists' poll 0.3%, previous 0.4%.\n{config.NOTICE}"
     due = users.due_snoozes(time.time() + 301)
     assert users.snooze_count(u["id"]) == 1 and due[0]["symbol"] == "CAL" and due[0]["tf"] == "calendar" and due[0]["close_t"] == ev["id"]
 

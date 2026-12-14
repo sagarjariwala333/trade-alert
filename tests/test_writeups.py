@@ -10,7 +10,7 @@ DIV_IND = ("RSI", "MACD", "Stochastic", "OBV", "MFI", "CCI")
 
 
 def all_names_from_the_list():
-    """The 255 concrete names the app can show, written out from the same rules as the code (divergence, Fib) + the file."""
+    """The 243 concrete names the app can show, written out from the same rules as the code (divergence, Fib) + the file."""
     t = writeups._load()
     explicit = [n for n in t if n not in ("Bullish Divergence", "Bearish Divergence", "Bullish Hidden Divergence", "Bearish Hidden Divergence")
                 and not n.startswith("Fib [x]")]
@@ -21,9 +21,9 @@ def all_names_from_the_list():
 
 def test_counts_match_the_printed_list():
     explicit, div, fib = all_names_from_the_list()
-    assert (len(explicit), len(div), len(fib)) == (223, 24, 8)
-    assert len(explicit) + len(div) + len(fib) == 255
-    assert len(writeups._load()) == 229
+    assert (len(explicit), len(div), len(fib)) == (211, 24, 8)
+    assert len(explicit) + len(div) + len(fib) == 243
+    assert len(writeups._load()) == 217
 
 
 def test_every_name_has_a_text_and_every_text_is_short_and_plain():

@@ -323,7 +323,7 @@ def test_a_rule_problem_never_loses_the_analysis_or_the_normal_alert(monkeypatch
     import app.runner as R
     rn = RN.Runner(notifier=lambda p: sent.append(p))
     rn.retries, rn.retry_sleep = 1, 0
-    pat = {"family": "F", "scale": "candle", "name": "Doji", "bias": "neutral", "detail": "", "target": None, "past": {"n": 0}, "web": {"status": "off"}}
+    pat = {"family": "F", "scale": "candle", "name": "Doji", "bias": "neutral", "detail": "", "target": None, "past": {"n": 0}}
     monkeypatch.setattr(R, "analyse", lambda *a, **k: {"symbol": "BTCUSDT", "tf": "1h", "close_t": CT, "close_label": "x", "status": "ok", "patterns": [pat], "recent": recent([HAMMER])})
     monkeypatch.setattr(R.data, "sync", lambda *a, **k: 0)
     monkeypatch.setattr(R.stats, "update", lambda *a, **k: 0)

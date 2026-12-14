@@ -28,7 +28,7 @@ import time
 
 import sqlalchemy as sa
 
-from . import backtest as bt, chart, combos, config, data, db, notify, plans, rules, scan, strategies, users
+from . import backtest as bt, combos, config, data, db, notify, plans, rules, scan, strategies, users
 from .engine import Ctx, WARMUP
 from .models import MockAck, MockSlot, MockTrade, User
 
@@ -307,6 +307,17 @@ def watching():
     return users._run(any_work)
 
 
+def watching_spot():
+    """Does a running slot or an open trade sit on a SPOT pair (so the spot prices are needed too)?"""
+    tag = "%" + config.SPOT_TAG
+
+    def any_spot(ses):
+        if ses.scalar(sa.select(MockSlot.id).where(MockSlot.active == 1, MockSlot.symbol.like(tag)).limit(1)) is not None:
+            return True
+        return ses.scalar(sa.select(MockTrade.id).where(MockTrade.status == "open", MockTrade.symbol.like(tag)).limit(1)) is not None
+    return users._run(any_spot)
+
+
 # ---------------------------------------------------------------- what a source says
 def source_text(uid, src):
     k = src.get("kind")
@@ -385,6 +396,10 @@ def _event(kind, slot, t, **more):
 def _open(slot, side, label, price, atr, close_t, now):
     """Open a trade for the slot at `price`. Returns the event, or None when it cannot be (no ATR yet)."""
     o = slot["opts"]
+    if config.is_spot(slot["symbol"]):                  # a SPOT pair: no leverage, and a spot buyer cannot go short
+        if side < 0:
+            return None
+        o = dict(o, lev=1)
     entry = price * (1 + side * o["slip_pct"] / 100)
     try:
         stop, tp, d_tr, trail, liq = levels(o, side, entry, atr)
@@ -640,8 +655,8 @@ def state(u):
 def catalog(u):
     """The choices of the form: sources, own pairs and timeframes, every option with its limits and default."""
     ok = strategies.allowed(u)
-    return {"families": rules.families() + [combos.FAMILY], "bias": list(rules.BIAS), "word_max": rules.MAX_WORD,
-            "strategies": strategies.catalog() if ok else [], "rules": [{"id": r["id"], "name": r["name"]} for r in rules.mine(u["id"])],
+    return {"families": rules.families(), "bias": list(rules.BIAS), "word_max": rules.MAX_WORD,
+            "strategies": strategies.catalog(strategies.available(u)) if ok else [], "rules": [{"id": r["id"], "name": r["name"]} for r in rules.mine(u["id"])],
             "own_pairs": list(u["pairs"]), "own_tfs": list(u["tfs"]), "sides": list(bt.SIDES), "sl_modes": list(bt.SL_MODES),
             "tp_modes": list(bt.TP_MODES), "tr_modes": list(bt.TR_MODES), "tp_r_max": bt.TP_R_MAX, "atr_max": bt.ATR_MAX,
             "defaults": dict(DEFAULTS), "bounds": {**{k: list(v) for k, v in BOUNDS.items()}, "margin": list(MARGIN_BOUNDS), "lev": list(LEV_BOUNDS),

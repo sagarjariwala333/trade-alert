@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from helpers import *
 import dbq
-from app import config, data, stats, scan, users, runner as RN, webforecast
+from app import config, data, stats, scan, users, runner as RN
 
 
 class FakeResp:
@@ -115,12 +115,7 @@ def test_few_rule(env):
 
 def test_runner_close_flow(env):
     fake = env
-    calls = []
-
-    def fake_web(symbol, tf, pattern, detail, close_label, session=None):
-        calls.append(pattern)
-        return {"status": "ok", "up": 50.0, "down": 30.0, "sideways": 20.0, "basis": "test"}
-    rn = RN.Runner(session=fake, web_fn=fake_web)
+    rn = RN.Runner(session=fake)
     rn.retry_sleep = 0
     rn.now_ms = lambda: fake.now_ms
     u = users.create_user("a@x.com", "password1", True)
@@ -144,8 +139,31 @@ def test_runner_close_flow(env):
     assert a["close_label"].endswith("SGT")
     if a["status"] == "ok":
         p = a["patterns"][0]
-        assert set(p) >= {"family", "name", "past", "web"}
-        assert p["web"]["status"] == "ok" and calls
+        assert set(p) >= {"family", "name", "past"}
+        
+
+def test_a_spot_pair_runs_the_same_flow_on_its_own_candles(env):
+    """A person who follows BTCUSDT on Spot gets the whole flow: history, a first note, then the candle that closes."""
+    fake = env
+    rn = RN.Runner(session=fake)
+    rn.retry_sleep = 0
+    rn.now_ms = lambda: fake.now_ms
+    u = users.create_user("s@x.com", "password1", True)
+    users.save_prefs(u["id"], ["BTCUSDT.SPOT"], ["1h"], True, True)
+    assert ("BTCUSDT.SPOT", "1h") in users.active_combos()
+    rn.bootstrap("BTCUSDT.SPOT", "1h")
+    assert rn.status[("BTCUSDT.SPOT", "1h")]["state"] == "ready", rn.status
+    assert len(data.load("BTCUSDT.SPOT", "1h")) > 1000 and len(data.load("BTCUSDT", "1h")) == 0      # its own candles, none borrowed
+    step = config.tf_ms("1h")
+    last_open = (fake.now_ms // step) * step
+    rn.tick(now_ms=last_open + 6000)
+    assert RN.latest("BTCUSDT.SPOT", "1h")["status"] == "started"
+    fake2 = FakeBinance(last_open + step + 30 * 60_000, n=3001)
+    rn.session = fake2
+    rn.now_ms = lambda: fake2.now_ms
+    rn.process("BTCUSDT.SPOT", "1h", last_open + step)
+    a = RN.latest("BTCUSDT.SPOT", "1h")
+    assert a["close_t"] == last_open + step and a["status"] in ("ok", "no_pattern") and a["symbol"] == "BTCUSDT.SPOT"
 
 
 def test_analyse_on_many_closes(env):
@@ -155,22 +173,17 @@ def test_analyse_on_many_closes(env):
     stats.update("BTCUSDT", "1h")
     c = data.load("BTCUSDT", "1h")
     seen_ok, seen_none = 0, 0
-    web_calls = []
-
-    def fw(symbol, tf, pattern, detail, close_label, session=None):
-        web_calls.append(pattern)
-        return {"status": "ok", "up": 40.0, "down": 35.0, "sideways": 25.0, "basis": "t"}
     for cut in range(2079, 1999, -1):                      # going back in time: each pass deletes more
         con = dbq.connect()
         con.execute("DELETE FROM candles WHERE t > ?", (int(c.t[cut]),))
         con.commit(); con.close()
         close_t = int(c.t[cut]) + config.tf_ms("1h")
-        a = RN.analyse("BTCUSDT", "1h", close_t, web_on=True, web_fn=fw)
+        a = RN.analyse("BTCUSDT", "1h", close_t)
         assert a["close_t"] == close_t and a["tf"] == "1h"
         if a["status"] == "ok":
             seen_ok += 1
             for p in a["patterns"]:
-                assert p["past"]["n"] >= 0 and p["web"]["status"] == "ok"
+                assert p["past"]["n"] >= 0
                 assert p["family"] and p["name"]
                 assert "target" in p and (p["target"] is None or all(len(t) == 2 for t in p["target"]))
                 import json as _json
@@ -179,64 +192,11 @@ def test_analyse_on_many_closes(env):
             assert a["status"] == "no_pattern" and a["patterns"] == []
             seen_none += 1
     assert seen_ok > 5 and seen_none >= 0
-    assert len(web_calls) >= seen_ok
 
 
 def test_analyse_missing_candle(env):
     a = RN.analyse("BTCUSDT", "1h", 1_800_000_000_000)
     assert a["status"] == "error"
-
-
-def test_web_forecast_calls(env, monkeypatch):
-    monkeypatch.setattr(config, "ANTHROPIC_API_KEY", "k")
-    seen = {}
-
-    class S:
-        def post(self, url, headers=None, json=None, timeout=None):
-            seen["body"] = json
-            seen["key"] = headers["x-api-key"]
-            return FakeResp(200, {"content": [{"type": "text", "text": '{"up": 40, "down": 35, "sideways": 25, "basis": "b"}'}]})
-    r = webforecast.forecast("BTCUSDT", "4h", "Double Top", "neckline 1", "2026-10-30 20:00 SGT", session=S())
-    assert r["status"] == "ok" and r["up"] == 40.0
-    assert seen["body"]["tools"][0]["name"] == "web_search" and seen["key"] == "k"
-    assert "Double Top" in seen["body"]["messages"][0]["content"]
-
-    class Bad:
-        def post(self, *a, **k):
-            return FakeResp(429, {}, "rate")
-    assert webforecast.forecast("BTCUSDT", "4h", "x", "", "t", session=Bad())["status"] == "error"
-    monkeypatch.setattr(config, "ANTHROPIC_API_KEY", "")
-    assert webforecast.forecast("BTCUSDT", "4h", "x", "", "t")["status"] == "no_key"
-
-
-def test_web_forecast_cache(env, monkeypatch):
-    monkeypatch.setattr(config, "ANTHROPIC_API_KEY", "k")
-    monkeypatch.setattr(config, "WEB_CACHE_HOURS", 24)
-
-    class S:
-        n = 0
-        fail = False
-
-        def post(self, *a, **k):
-            S.n += 1
-            if S.fail:
-                return FakeResp(500, {}, "x")
-            return FakeResp(200, {"content": [{"type": "text", "text": '{"up": 40, "down": 35, "sideways": 25, "basis": "b"}'}]})
-    r1 = webforecast.forecast("BTCUSDT", "4h", "Hammer", "", "t", session=S())
-    r2 = webforecast.forecast("BTCUSDT", "4h", "Hammer", "", "t", session=S())
-    assert S.n == 1 and r2.get("cached") is True and r1["up"] == r2["up"]
-    webforecast.forecast("BTCUSDT", "1h", "Hammer", "", "t", session=S())       # other timeframe = new call
-    assert S.n == 2
-    S.fail = True
-    r3 = webforecast.forecast("BTCUSDT", "4h", "Doji", "", "t", session=S())
-    assert r3["status"] == "error"
-    S.fail = False
-    webforecast.forecast("BTCUSDT", "4h", "Doji", "", "t", session=S())          # errors are not cached
-    assert S.n == 4
-    monkeypatch.setattr(config, "WEB_CACHE_HOURS", 0)
-    webforecast.forecast("BTCUSDT", "4h", "Doji", "", "t", session=S())
-    webforecast.forecast("BTCUSDT", "4h", "Doji", "", "t", session=S())
-    assert S.n == 6
 
 
 def test_timeframe_choices_line_up_with_the_clock():
@@ -251,7 +211,7 @@ def test_analyse_carries_the_signals_of_the_last_candles_for_own_rules(env):
     data.sync("BTCUSDT", "1h", session=fake, now_ms=fake.now_ms)
     c = data.load("BTCUSDT", "1h")
     close_t = int(c.t[-1]) + config.tf_ms("1h")
-    a = RN.analyse("BTCUSDT", "1h", close_t, web_on=False)
+    a = RN.analyse("BTCUSDT", "1h", close_t)
     rec = a["recent"]
     assert len(rec) == combos.RECENT + 1 and all(isinstance(k, list) for k in rec)
     ctx = Ctx(c, "1h")
@@ -271,7 +231,7 @@ def test_analyse_carries_the_strategies_that_fired(env, monkeypatch):
     data.sync("BTCUSDT", "1h", session=fake, now_ms=fake.now_ms)
     c = data.load("BTCUSDT", "1h")
     close_t = int(c.t[-1]) + config.tf_ms("1h")
-    a = RN.analyse("BTCUSDT", "1h", close_t, web_on=False)
+    a = RN.analyse("BTCUSDT", "1h", close_t)
     ctx = Ctx(c, "1h")
     assert a["strategies"] == [list(f) for f in strategies.at_for(ctx, ctx.n - 1, want)]
     assert all(k in strategies.NAME and b in ("bullish", "bearish") and isinstance(cn, str) for k, b, cn in a["strategies"])
@@ -289,7 +249,7 @@ def test_analyse_hands_the_wanted_numbers_to_the_engine(env, monkeypatch):
     data.sync("BTCUSDT", "1h", session=fake, now_ms=fake.now_ms)
     c = data.load("BTCUSDT", "1h")
     close_t = int(c.t[-1]) + config.tf_ms("1h")
-    RN.analyse("BTCUSDT", "1h", close_t, web_on=False)
+    RN.analyse("BTCUSDT", "1h", close_t)
     assert seen == [(Ctx(data.load("BTCUSDT", "1h", last_n=RN.LIVE_CANDLES), "1h").n - 1, want)]
 
 
@@ -301,7 +261,7 @@ def test_a_broken_strategy_never_stops_the_analysis(env, monkeypatch):
     close_t = int(c.t[-1]) + config.tf_ms("1h")
     monkeypatch.setattr(strategies, "wanted", lambda *a: [("ema_9_21", strategies.canon(strategies.defaults("ema_9_21")))])
     monkeypatch.setattr(strategies, "at_for", lambda *a: (_ for _ in ()).throw(RuntimeError("boom")))
-    a = RN.analyse("BTCUSDT", "1h", close_t, web_on=False)
+    a = RN.analyse("BTCUSDT", "1h", close_t)
     assert a["strategies"] == [] and a["status"] in ("ok", "no_pattern") and "recent" in a
 
 
@@ -313,5 +273,33 @@ def test_strategies_are_not_calculated_when_nobody_wants_them(env, monkeypatch):
     close_t = int(c.t[-1]) + config.tf_ms("1h")
     called = []
     monkeypatch.setattr(strategies, "at_for", lambda *a: called.append(a) or [])
-    a = RN.analyse("BTCUSDT", "1h", close_t, web_on=False)
+    a = RN.analyse("BTCUSDT", "1h", close_t)
     assert a["strategies"] == [] and called == []                    # not even looked at
+
+
+def test_coins_binance_does_not_list_are_left_out_at_start(monkeypatch):
+    from app import main, market
+    monkeypatch.setattr(config, "PAIR_CATALOG", ["BTCUSDT", "ETHUSDT", "FAKEUSDT"])
+    monkeypatch.setattr(market, "fetch_symbols", lambda s=None: {"BTCUSDT", "ETHUSDT"})
+    monkeypatch.setattr(market, "fetch_spot_symbols", lambda s=None: set())          # the spot list has its own tests (test_spot.py)
+    said = []
+    assert main.drop_unlisted_pairs(out=said.append) == ["FAKEUSDT"]
+    assert config.PAIR_CATALOG == ["BTCUSDT", "ETHUSDT"] and "FAKEUSDT" in said[0]
+
+
+def test_if_binance_cannot_be_read_the_coin_list_stays(monkeypatch):
+    from app import main, market
+    monkeypatch.setattr(config, "PAIR_CATALOG", ["BTCUSDT", "ETHUSDT"])
+
+    def boom(s=None):
+        raise RuntimeError("no network")
+    monkeypatch.setattr(market, "fetch_symbols", boom)
+    main.drop_unlisted_pairs(out=lambda m: None)
+    assert config.PAIR_CATALOG == ["BTCUSDT", "ETHUSDT"]
+    monkeypatch.setattr(market, "fetch_symbols", lambda s=None: set())          # empty answer: do not empty the list
+    main.drop_unlisted_pairs(out=lambda m: None)
+    assert config.PAIR_CATALOG == ["BTCUSDT", "ETHUSDT"]
+
+
+def test_the_starting_list_has_50_different_coins_plus_gold():
+    assert len(config.TOP_PAIRS) == 51 and len(set(config.TOP_PAIRS)) == 51 and config.MAX_TFS_PER_USER == 12

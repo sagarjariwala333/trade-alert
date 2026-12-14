@@ -80,8 +80,8 @@ def test_the_app_has_no_english_sentence_left_in_the_code():
 
 
 def test_translation_function_fills_blanks_and_falls_back():
-    assert i18n.t("en", "past.title", n=7) == "Past data (7 cases)"
-    assert i18n.t("xx", "past.title", n=7) == "Past data (7 cases)"           # no such language -> English
+    assert i18n.t("en", "past.title", n=7) == "What happened after the last 7 times"
+    assert i18n.t("xx", "past.title", n=7) == "What happened after the last 7 times"           # no such language -> English
     assert i18n.t("en", "does.not.exist") == "does.not.exist"
     assert i18n.load("../en") == {} and i18n.load("EN") == {} and i18n.load(None) == {}
     assert i18n.available()[0] == "en"

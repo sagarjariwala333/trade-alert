@@ -2,7 +2,7 @@
 
 Run it where the app runs (for example in Railway's shell):   python -m app.selfcheck
 Add  --only binance,news  to run some of the checks. The exit code is 1 if anything FAILED, so it can be used in a script.
-It sends no alerts and changes nothing. The only checks that can cost money are none: the AI forecast is only checked for a key.
+It sends no alerts and changes nothing. No check costs money.
 """
 import sys
 import time
@@ -37,6 +37,23 @@ def _binance_pairs(s):
     if missing:
         return FAIL, "not listed by Binance: " + ", ".join(missing)
     return OK, f"all {len(config.PAIR_CATALOG)} pairs on our list are listed"
+
+
+def _binance_spot(s):
+    """The SPOT market: its candles, its prices and its list of coins (people can follow a pair on Spot)."""
+    now = int(time.time() * 1000)
+    rows = data_mod.fetch_klines("BTCUSDT" + config.SPOT_TAG, "1h", now - 6 * 3600_000, session=s, limit=10)
+    good = [r for r in rows if isinstance(r, list) and len(r) >= 6 and all(float(x) == float(x) for x in r[1:6])]
+    if len(good) < 3:
+        return FAIL, f"only {len(good)} usable spot candles came back"
+    prices = market.fetch_spot_prices(s)
+    if not prices.get("BTCUSDT" + config.SPOT_TAG):
+        return FAIL, "no BTCUSDT spot price"
+    listed = market.fetch_spot_symbols(s)
+    if not listed:
+        return FAIL, "Binance gave no list of spot coins"
+    nos = [p for p in config.PAIR_CATALOG if p not in listed]
+    return OK, f"{len(good)} candles, {len(prices)} prices; " + (f"no spot market for: {', '.join(nos)}" if nos else "every coin on our list has a spot market")
 
 
 def _binance_futures(s):
@@ -104,17 +121,13 @@ def _stripe(s):
     return (FAIL, "; ".join(bad)) if bad else (OK, "key works, both prices exist, webhook secret and PUBLIC_URL are set")
 
 
-def _ai(s):
-    return (OK, "key is set (not used here: a call costs money)") if config.ANTHROPIC_API_KEY else (SKIP, "no ANTHROPIC_API_KEY: the AI forecast is off")
-
-
 def _whale(s):
     return (OK, "key is set") if config.WHALE_ALERT_KEY else (SKIP, "no WHALE_ALERT_KEY: on-chain moves are off")
 
 
 CHECKS = (("binance-candles", _binance_candles), ("binance-prices", _binance_prices), ("binance-pairs", _binance_pairs),
-          ("binance-futures", _binance_futures), ("news", _news), ("calendar", _calendar), ("web-push", _vapid), ("firebase", _firebase),
-          ("telegram", _telegram), ("stripe", _stripe), ("ai-forecast", _ai), ("whale-alert", _whale))
+          ("binance-futures", _binance_futures), ("binance-spot", _binance_spot), ("news", _news), ("calendar", _calendar), ("web-push", _vapid), ("firebase", _firebase),
+          ("telegram", _telegram), ("stripe", _stripe), ("whale-alert", _whale))
 
 
 def run(session=None, only=None):

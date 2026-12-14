@@ -944,7 +944,7 @@ def test_the_mock_kind_can_be_emailed_and_is_off_when_not_ticked(monkeypatch):
 # ---------------------------------------------------------------- the runner
 def test_the_runner_reads_prices_only_when_needed_and_moves_the_trades(entries, monkeypatch):
     u = person()
-    r = RN.Runner(session=object(), web_fn=lambda *a: {"status": "off"}, notifier=lambda p: None)
+    r = RN.Runner(session=object(), notifier=lambda p: None)
     calls = []
     monkeypatch.setattr(RN.market, "fetch_prices", lambda s=None: calls.append(1) or {"BTCUSDT": 90.0})
     assert r.mock_tick() == [] and calls == []                                                         # nothing to watch: no request
@@ -963,7 +963,7 @@ def test_the_runner_hands_every_close_to_mock_trade(monkeypatch):
     put_candles(regime_series(120, 4))
     cd = data.load("BTCUSDT", "1h")
     ct = int(cd.t[-1]) + STEP
-    r = RN.Runner(session=object(), web_fn=lambda *a: {"status": "off"}, notifier=lambda p: None)
+    r = RN.Runner(session=object(), notifier=lambda p: None)
     monkeypatch.setattr(RN.data, "sync", lambda *a, **k: 0)
     r.process("BTCUSDT", "1h", ct)
     assert seen == [("BTCUSDT", "1h", ct)]

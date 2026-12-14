@@ -21,10 +21,277 @@ function tx(key, vars) {            // plain text
 }
 function th(key, vars) { return esc(tx(key, vars)); }      // safe to put into HTML
 
+/* info icons: a small "i" button; tapping it shows a short note (texts: tip.* in the language file) */
+var TIPMAP = { 'bt.stop': 'stop', 'bt.target': 'target', 'bt.trail': 'trail', 'bt.hold': 'hold', 'mock.hold': 'hold_mock',
+  'bt.fee': 'feeslip', 'bt.slip': 'feeslip', 'bt.compound': 'compound', 'bt.split': 'split', 'bt.s.win_rate': 'win_rate',
+  'bt.s.pf': 'pf', 'bt.s.max_dd': 'max_dd', 'bt.s.expect_r': 'expect_r', 'mock.margin': 'margin', 'mock.lev': 'lev',
+  'mock.liq': 'liq', 'mock.share': 'share', 'bt.size': 'atr_r', 'metric.open_interest': 'oi', 'metric.funding_rate': 'funding',
+  'metric.long_short_ratio': 'ls', 'metric.cvd_1h': 'cvd' };
+var TIPKEY = { now: 'tip.now', history: 'tip.history', chart: 'tip.chart', alerts: 'tip.alerts', settings: 'tip.settings', stop: 'tip.stop', target: 'tip.target', trail: 'tip.trail', atr_r: 'tip.atr_r', hold: 'tip.hold', feeslip: 'tip.feeslip', compound: 'tip.compound', win_rate: 'tip.win_rate', pf: 'tip.pf', max_dd: 'tip.max_dd', expect_r: 'tip.expect_r', split: 'tip.split', slot: 'tip.slot', margin: 'tip.margin', lev: 'tip.lev', liq: 'tip.liq', hold_mock: 'tip.hold_mock', share: 'tip.share', pairs_tfs: 'tip.pairs_tfs', signals: 'tip.signals', oi: 'tip.oi', funding: 'tip.funding', ls: 'tip.ls', cvd: 'tip.cvd', liqd: 'tip.liqd', edu: 'tip.edu' };   // each note's word-file key, written out so the language check can see it
+function tip(k) {
+  return '<button type="button" class="tip" data-act="tip" data-tip="' + esc(k) + '" aria-label="' + th('tip.aria') + '" aria-expanded="false">i</button>';
+}
+function thl(key) { return th(key) + (TIPMAP[key] ? tip(TIPMAP[key]) : ''); }   // a label with its icon
+function tabHead(k) { return '<div class="tabhead"><span>' + th('nav.' + k) + '</span>' + tip(k) + '</div>'; }
+function tipClose() {
+  var b = document.getElementById('tipbox');
+  if (b) b.remove();
+  Array.prototype.forEach.call(document.querySelectorAll('button.tip[aria-expanded="true"]'), function (x) { x.setAttribute('aria-expanded', 'false'); });
+}
+function tipToggle(btn) {
+  var was = btn.getAttribute('aria-expanded') === 'true';
+  tipClose();
+  if (was) return;
+  var box = document.createElement('div');
+  box.id = 'tipbox'; box.className = 'tipbox'; box.setAttribute('role', 'note');
+  box.textContent = tx(TIPKEY[btn.dataset.tip]);
+  document.body.appendChild(box);
+  var r = btn.getBoundingClientRect(), vw = document.documentElement.clientWidth, w = Math.min(280, vw - 24);
+  box.style.width = w + 'px';
+  var left = Math.max(12, Math.min(r.left + window.pageXOffset - w / 2 + r.width / 2, vw - w - 12));
+  box.style.left = left + 'px';
+  box.style.top = (r.bottom + window.pageYOffset + 6) + 'px';
+  btn.setAttribute('aria-expanded', 'true');
+}
+
 async function loadDict(code) {
   var r = await fetch('/i18n/' + encodeURIComponent(code) + '.json', { credentials: 'same-origin' });
   if (!r.ok) throw new Error('no language file');
   return r.json();
+}
+function symLabel(s) {
+  s = String(s == null ? '' : s);
+  if (s.slice(-5) === '.SPOT') return s.slice(0, -5) + ' (' + tx('pair.spot') + ')';
+  var mine = (S.me && S.me.pairs) || [];
+  return mine.indexOf(s + '.SPOT') >= 0 ? s + ' (' + tx('pair.futures') + ')' : s;
+}
+function hasFutures() { var p = (S.me && S.me.pairs) || []; return p.some(function (x) { return x.slice(-5) !== '.SPOT'; }); }
+var SIMPLE_TABS = ['now', 'chart', 'history', 'alerts', 'settings'];
+function viewNow() {
+  try { return localStorage.getItem('ta_view') === 'simple' ? 'simple' : 'full'; } catch (_) { return 'full'; }
+}
+function setView(v) { try { localStorage.setItem('ta_view', v); } catch (_) { /* no storage */ } }
+function viewRow() {
+  var cur = viewNow();
+  var opt = function (v, k) { return '<option value="' + v + '"' + (cur === v ? ' selected' : '') + '>' + th(k) + '</option>'; };
+  return '<label class="sub" for="view">' + th('settings.view') + '</label><select id="view" data-act="view">' +
+    opt('simple', 'settings.view.simple') + opt('full', 'settings.view.full') + '</select>';
+}
+
+/* The guided start: three plain questions, then the first alert is set up. */
+var GUIDE_TFS = [['1h', 'guide.tf.1h'], ['4h', 'guide.tf.4h'], ['1d', 'guide.tf.1d']];
+var GUIDE_KINDS = [['Candlestick', 'guide.kind.candle'], ['Chart Pattern', 'guide.kind.chart'], ['Indicators', 'guide.kind.ind']];
+function guideTfOk(t) {
+  var p = (S.me && S.me.plan) || {}, order = ['1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '6h', '8h', '12h', '1d', '3d', '1w'];
+  var i = order.indexOf(t);
+  if (p.min_tf && i < order.indexOf(p.min_tf)) return false;
+  if (p.max_tf && i > order.indexOf(p.max_tf)) return false;
+  return true;
+}
+function guideView() {
+  var g = S.guide = S.guide || { step: 0, market: '', coin: 'BTCUSDT', tf: '', kind: '' };
+  var c = S.me.config, h = '<div class="card guide"><p class="gstep">' + th('guide.step', { n: g.step + 1, m: 6 }) + '</p>';
+  var back = g.step > 0 ? '<button class="btn alt" data-act="guide-back">' + th('guide.back') + '</button> ' : '';
+  var skip = '<button class="btn alt" data-act="guide-skip">' + th('guide.skip') + '</button>';
+  var big = function (act, key, val, text) { return '<button class="btn big" data-act="' + act + '" data-v="' + esc(val) + '">' + th(text) + '</button>'; };
+  if (g.step === 0) {
+    h += '<h2>' + th('guide.welcome') + '</h2><p>' + th('guide.what') + '</p><p>' + th('guide.never') + '</p>' +
+      '<div class="btns"><button class="btn" data-act="guide-next">' + th('guide.start') + '</button> ' + skip + '</div>';
+  } else if (g.step === 1) {
+    h += '<h2>' + th('guide.q1') + '</h2><div class="gbig">' + big('guide-market', 'market', 'spot', 'guide.q1.invest') + big('guide-market', 'market', 'futures', 'guide.q1.trade') + '</div><p class="note">' + th('guide.q1.note') + '</p><div class="btns">' + back + skip + '</div>';
+  } else if (g.step === 2) {
+    var list = c.catalog.filter(function (p) { return g.market !== 'spot' || (c.spot || []).indexOf(p) >= 0; });
+    h += '<h2>' + th('guide.q2') + '</h2><select id="guide-coin" data-act="guide-coin">' + list.map(function (p) {
+      return '<option value="' + esc(p) + '"' + (g.coin === p ? ' selected' : '') + '>' + esc(p) + '</option>'; }).join('') + '</select>' +
+      '<div class="btns"><button class="btn" data-act="guide-next">' + th('guide.next') + '</button> ' + back + skip + '</div>';
+  } else if (g.step === 3) {
+    var tfs = GUIDE_TFS.filter(function (t) { return guideTfOk(t[0]); });
+    if (!tfs.length) tfs = GUIDE_TFS;
+    h += '<h2>' + th('guide.q3') + '</h2><div class="gbig">' + tfs.map(function (t) { return big('guide-tf', 'tf', t[0], t[1]); }).join('') + '</div><div class="btns">' + back + skip + '</div>';
+  } else if (g.step === 4) {
+    h += '<h2>' + th('guide.q4') + '</h2><div class="gbig">' + GUIDE_KINDS.map(function (k) { return big('guide-kind', 'kind', k[0], k[1]); }).join('') + '</div><p class="note">' + th('guide.q4.note') + '</p><div class="btns">' + back + skip + '</div>';
+  } else {
+    var tfName = (GUIDE_TFS.filter(function (t) { return t[0] === g.tf; })[0] || [g.tf, ''])[0];
+    var kindName = (GUIDE_KINDS.filter(function (k) { return k[0] === g.kind; })[0] || ['', ''])[1];
+    var pair = g.coin + (g.market === 'spot' ? '.SPOT' : '');
+    h += '<h2>' + th('guide.done.title') + '</h2><p>' + th('guide.done.text', { what: tx(kindName), pair: symLabel(pair), tf: tfName }) + '</p><p class="note">' + th('guide.done.also') + ' ' + th('guide.done.change') + '</p>' +
+      '<div class="btns"><button class="btn" data-act="guide-done">' + th('guide.done.go') + '</button> ' + back + skip + '</div><div id="msg" role="status"></div>';
+  }
+  return h + '</div>';
+}
+
+/* ---------------------------------------------------------------- Referral ID, affiliate program, notices */
+function noticesHtml() {
+  var list = (S.me && S.me.notices) || [];
+  return list.map(function (n) {
+    var key = n.kind === 'aff_left_you' ? 'notice.aff_left_you' : n.kind === 'aff_left_ref' ? 'notice.aff_left_ref' : n.kind === 'aff_chosen' ? 'notice.aff_chosen' : n.kind === 'aff_lapsed' ? 'notice.aff_lapsed' : '';
+    if (!key) return '';
+    return '<div class="card notice-card" role="status"><p>' + th(key, n.data || {}) + '</p><div class="btns"><button class="btn alt" data-act="notice-x" data-id="' + Number(n.id) + '">' + th('notice.dismiss') + '</button></div></div>';
+  }).join('');
+}
+function money(c, cur) { return esc(cur || 'USD') + ' ' + (Number(c || 0) / 100).toFixed(2); }
+function dayText(t) { return t ? new Date(t * 1000).toLocaleDateString() : ''; }
+function bpShow(bp) { return bp === null || bp === undefined ? tx('aff.notset') : (bp / 100) + '%'; }
+function bpIn(bp) { return bp === null || bp === undefined ? '' : String(bp / 100); }
+function ownShow(bp) { return bp === null || bp === undefined ? tx('aff.own.default') : (bp / 100) + '%'; }
+function monthsShow(m) { return m === null || m === undefined ? tx('aff.noend') : String(m); }
+function affCard() {
+  var a = S.aff;
+  if (!a) return '';
+  var h = '<div class="card"><h2>' + th('aff.title') + '</h2><p class="note">' + th('aff.id_note') + '</p>' +
+    '<p>' + th('aff.your_id') + ' <b class="affid">' + esc(a.ref_id) + '</b></p>';
+  if (a.referred_by) h += '<p class="note">' + th('aff.referred_by', { code: esc(a.referred_by.code), date: dayText(a.referred_by.at) }) + '</p>';
+  if (!a.active) {
+    if (a.ever && a.left_at) h += '<p class="note">' + th('aff.left_on', { date: dayText(a.left_at), owed: money(a.owed, a.currency) }) + '</p>';
+    h += a.can_join ? '<p class="note">' + th('aff.join_note') + '</p><div class="btns"><button class="btn" data-act="aff-join">' + th('aff.join') + '</button></div>' : '<p class="note">' + th('aff.paying_only') + '</p>';
+  } else {
+    h += '<p class="note">' + th('aff.active_note') + '</p>' + (a.granted_until && !a.paying ? '<p class="note">' + th('aff.free_until', { date: dayText(a.granted_until) }) + '</p>' : '') +
+      '<label class="sub" for="aff-link">' + th('aff.link') + '</label><input id="aff-link" type="text" readonly value="' + esc(a.link) + '">' +
+      '<div class="btns"><button class="btn alt" data-act="aff-copy">' + th('aff.copy') + '</button></div>' +
+      '<p class="note">' + th('aff.qr_note') + '</p><img class="aff-qr" src="/api/affiliate/qr.svg" alt="' + th('aff.qr_alt') + '">' +
+      '<p>' + th('aff.count', { n: a.count }) + '</p>' +
+      '<p>' + th('aff.totals2', { owed: money(a.owed, a.currency), ready: money(a.ready, a.currency), paid: money(a.paid, a.currency) }) + '</p>' + moneyRules(a);
+    if (a.referrals.length) h += '<div class="tablewrap"><table class="mk"><tr><th>' + th('aff.person') + '</th><th>' + th('aff.date') + '</th></tr>' +
+      a.referrals.map(function (r) { return '<tr><td>' + esc(r.who) + '</td><td>' + esc(dayText(r.at)) + '</td></tr>'; }).join('') + '</table></div>';
+    if (a.payments.length) h += '<div class="tablewrap"><table class="mk"><tr><th>' + th('aff.date') + '</th><th>' + th('aff.paid_in') + '</th><th>%</th><th>' + th('aff.bonus') + '</th><th>' + th('aff.status') + '</th></tr>' +
+      a.payments.map(function (p) {
+        var st = p.status === 'owed' ? 'aff.st.owed' : p.status === 'paid' ? 'aff.st.paid' : p.status === 'norate' ? 'aff.st.norate' : p.status === 'refunded' ? 'aff.st.refunded' : 'aff.st.none';
+        return '<tr><td>' + esc(dayText(p.at)) + '</td><td>' + money(p.amount, a.currency) + '</td><td>' + (p.pct === null ? '' : esc(String(p.pct))) + '</td><td>' + money(p.commission, a.currency) + '</td><td>' + th(st) + '</td></tr>';
+      }).join('') + '</table></div>';
+    if (S.affLeave) {
+      h += '<p class="err">' + th('aff.leave_ask') + '</p><div class="btns"><button class="btn" data-act="aff-leave-yes">' + th('aff.leave_yes') + '</button> <button class="btn alt" data-act="aff-leave-no">' + th('aff.leave_no') + '</button></div>';
+    } else {
+      h += '<div class="btns"><button class="btn alt" data-act="aff-leave">' + th('aff.leave') + '</button></div>';
+    }
+  }
+  return h + '<div id="affmsg" role="status"></div></div>';
+}
+
+function admPriceHtml() {
+  var v = adm().price;
+  if (!v) return '';
+  var cur = v.currency, inp = function (id, val, w, mode) { return '<input type="text" inputmode="' + (mode || 'decimal') + '" id="' + id + '" value="' + esc(val) + '" size="' + (w || 8) + '">'; };
+  var cent = function (c) { return c === null || c === undefined ? '' : String(c / 100); };
+  var plans = [['basic', 'Pro'], ['max', 'Pro Max']];
+  var h = '<div class="card"><h2>' + th('price.admin.title') + '</h2><p class="note">' + th('price.admin.intro') + '</p>';
+  h += '<div class="adm-promo"><label>' + th('price.admin.currency') + ' ' + inp('pr-cur', cur, 4, 'text') + '</label> ' + plans.map(function (p) { return '<label>' + esc(p[1]) + ' ' + th('price.admin.normal') + ' ' + inp('pr-' + p[0], cent(v.list[p[0]])) + '</label> '; }).join('') +
+    '<button class="btn" data-act="adm-price-list">' + th('admin.save') + '</button></div>';
+  h += '<h3>' + th('price.admin.offers') + '</h3><p class="note">' + th('price.admin.offer_note') + '</p>';
+  if (v.promos.length) h += '<div class="tablewrap"><table class="mk"><tr><th>' + th('aff.admin.name') + '</th><th>' + th('price.admin.plan') + '</th><th>' + th('price.admin.offer_price') + '</th><th>' + th('price.admin.months') + '</th><th>' + th('admin.promo_from') + '</th><th>' + th('admin.promo_to') + '</th><th>Stripe</th><th>' + th('aff.status') + '</th><th></th></tr>' +
+    v.promos.map(function (p) {
+      var st = !p.live ? th('price.admin.not_live') : (p.shown ? th('price.admin.shown') : '<span class="err">' + th('price.admin.need_coupon') + '</span>');
+      return '<tr><td>' + esc(p.name) + '</td><td>' + esc(p.plan === 'max' ? 'Pro Max' : 'Pro') + '</td><td>' + money(p.price_cents, cur) + '</td><td>' + p.months + '</td><td>' + esc(p.start) + '</td><td>' + esc(p.end) + '</td><td>' + esc(p.coupon || '-') + '</td><td>' + st + '</td><td><button class="btn alt" data-act="adm-price-del" data-id="' + p.id + '">' + th('admin.delete') + '</button></td></tr>';
+    }).join('') + '</table></div>';
+  h += '<div class="adm-promo"><label>' + th('aff.admin.name') + ' <input type="text" id="pr-pn" maxlength="80"></label> <label>' + th('price.admin.plan') + ' <select id="pr-pp"><option value="basic">Pro</option><option value="max" selected>Pro Max</option></select></label> ' +
+    '<label>' + th('price.admin.offer_price') + ' ' + inp('pr-pv', '') + '</label> <label>' + th('price.admin.months') + ' ' + inp('pr-pm', '', 4, 'numeric') + '</label> <label>' + th('price.admin.signup_from') + ' <input type="date" id="pr-ps" value="' + esc(v.today) + '"></label> <label>' + th('price.admin.signup_to') + ' <input type="date" id="pr-pe"></label> ' +
+    '<label>' + th('price.admin.coupon') + ' ' + inp('pr-pc', '', 14, 'text') + '</label> <button class="btn" data-act="adm-price-add">' + th('admin.promo_add') + '</button></div><p class="note" id="pr-msg" role="status"></p>';
+  if (v.log.length) h += '<ul class="adm-log">' + v.log.map(function (l) { return '<li>' + esc(new Date(l.t * 1000).toLocaleString()) + ' · ' + esc(l.who) + ' · ' + esc(l.what) + '</li>'; }).join('') + '</ul>';
+  return h + '</div>';
+}
+async function admPriceAct(name, el) {
+  var a = adm(), msg = $('#pr-msg'), val = function (id) { var e = $('#' + id); return e ? e.value : ''; };
+  try {
+    if (name === 'adm-price-list') a.price = await api('/api/admin/pricing/list', { body: { currency: val('pr-cur'), basic: val('pr-basic'), max: val('pr-max') } });
+    else if (name === 'adm-price-add') a.price = await api('/api/admin/pricing/promo', { body: { name: val('pr-pn'), plan: val('pr-pp'), price: val('pr-pv'), months: val('pr-pm'), start: val('pr-ps'), end: val('pr-pe'), coupon: val('pr-pc') } });
+    else if (name === 'adm-price-del') a.price = await api('/api/admin/pricing/promo/delete', { body: { id: Number(el.dataset.id) } });
+    setMain(admHtml()); say(tx('admin.saved'), true);
+  } catch (e) { if (msg) msg.textContent = e.message; else say(e.message); }
+}
+function planPriceText(B, p) {
+  var pp = B.pricing && B.pricing.plans[p];
+  if (!pp || pp.list_cents === null) return B.prices[p] || '';
+  var cur = B.pricing.currency;
+  return money(pp.offer ? pp.offer.price_cents : pp.list_cents, cur) + ' / ' + tx('price.month');
+}
+function pricesBlock(B) {
+  var P = B.pricing;
+  if (!P) return '';
+  var rows = ['basic', 'max'].map(function (p) {
+    var pp = P.plans[p], name = p === 'max' ? 'Pro Max' : 'Pro';
+    if (pp.list_cents === null) return '';
+    var cur = P.currency, h = '<div class="pricebox"><b>' + esc(name) + '</b> ';
+    if (pp.offer) {
+      h += '<s>' + money(pp.list_cents, cur) + '</s> <b class="offerprice">' + money(pp.offer.price_cents, cur) + '</b> / ' + th('price.month') + ' <span class="offertag">-' + pp.offer.discount_pct + '%</span>' +
+        '<div class="note">' + th('price.offer_terms', { months: pp.offer.months, list: money(pp.list_cents, cur), ends: pp.offer.ends }) + '</div>';
+    } else {
+      h += money(pp.list_cents, cur) + ' / ' + th('price.month');
+    }
+    return h + '</div>';
+  }).join('');
+  var lk = B.lock ? '<p class="note">' + th('price.locked', { price: money(B.lock.price_cents, B.lock.currency), until: dayText(B.lock.until), list: money(B.lock.list_cents, B.lock.currency) }) + '</p>' : '';
+  return rows + lk;
+}
+function moneyRules(a) {
+  var mo = a.money || {}, l = [];
+  if (mo.hold_days) l.push(th('aff.rule.hold', { n: mo.hold_days }));
+  if (mo.min_cents) l.push(th('aff.rule.min', { amount: money(mo.min_cents, a.currency) }));
+  if (mo.payout_day) l.push(th('aff.rule.day', { n: mo.payout_day }));
+  l.push(th('aff.rule.refund'));
+  return '<p class="note">' + l.join(' ') + '</p>';
+}
+function admAffHtml() {
+  var v = adm().aff;
+  if (!v) return '';
+  var cur = v.currency, d = v.default;
+  var inp = function (id, val, w) { return '<input type="text" inputmode="decimal" id="' + id + '" value="' + esc(val) + '" size="' + (w || 6) + '">'; };
+  var h = '<div class="card"><h2>' + th('aff.admin.title') + '</h2><p class="note">' + th('aff.admin.intro') + '</p>';
+  h += '<h3>' + th('aff.admin.default') + '</h3><div class="adm-promo"><label>' + th('aff.admin.signup') + ' ' + inp('aff-ds', bpIn(d.signup_bp)) + '</label> <label>' + th('aff.admin.ongoing') + ' ' + inp('aff-do', bpIn(d.ongoing_bp)) + '</label> <label>' + th('aff.admin.months') + ' ' + inp('aff-dm', d.months === null ? '' : d.months, 4) + '</label> ' +
+    '<button class="btn" data-act="adm-aff-default">' + th('admin.save') + '</button></div><p class="note">' + th('aff.admin.blank') + '</p>';
+  var mo = v.money || {};
+  h += '<h3>' + th('aff.admin.money') + '</h3><p class="note">' + th('aff.admin.money_note') + '</p><div class="adm-promo"><label>' + th('aff.admin.hold') + ' ' + inp('aff-mh', mo.hold_days === null || mo.hold_days === undefined ? '' : mo.hold_days, 4) + '</label> <label>' + th('aff.admin.min', { cur: esc(cur) }) + ' ' + inp('aff-mm', bpIn(mo.min_cents)) + '</label> <label>' + th('aff.admin.day') + ' ' + inp('aff-md', mo.payout_day === null || mo.payout_day === undefined ? '' : mo.payout_day, 4) + '</label> <button class="btn" data-act="adm-aff-money">' + th('admin.save') + '</button></div>';
+  h += '<h3>' + th('aff.admin.promos') + '</h3><p class="note">' + th('aff.admin.promo_note') + '</p>';
+  if (v.promos.length) h += '<div class="tablewrap"><table class="mk"><tr><th>' + th('aff.admin.name') + '</th><th>' + th('admin.promo_from') + '</th><th>' + th('admin.promo_to') + '</th><th>' + th('aff.admin.signup') + '</th><th>' + th('aff.admin.ongoing') + '</th><th>' + th('aff.admin.months') + '</th><th></th></tr>' +
+    v.promos.map(function (p) { return '<tr><td>' + esc(p.name) + '</td><td>' + esc(p.start) + '</td><td>' + esc(p.end) + '</td><td>' + esc(bpShow(p.signup_bp)) + '</td><td>' + esc(bpShow(p.ongoing_bp)) + '</td><td>' + esc(monthsShow(p.months)) + '</td><td><button class="btn alt" data-act="adm-aff-promo-del" data-id="' + p.id + '">' + th('admin.delete') + '</button></td></tr>'; }).join('') + '</table></div>';
+  h += '<div class="adm-promo"><label>' + th('aff.admin.name') + ' <input type="text" id="aff-pn" maxlength="80"></label> <label>' + th('admin.promo_from') + ' <input type="date" id="aff-ps" value="' + esc(v.today) + '"></label> <label>' + th('admin.promo_to') + ' <input type="date" id="aff-pe"></label> ' +
+    '<label>' + th('aff.admin.signup') + ' ' + inp('aff-pgs', '') + '</label> <label>' + th('aff.admin.ongoing') + ' ' + inp('aff-pgo', '') + '</label> <label>' + th('aff.admin.months') + ' ' + inp('aff-pgm', '', 4) + '</label> <button class="btn" data-act="adm-aff-promo">' + th('admin.promo_add') + '</button></div>';
+  h += '<h3>' + th('aff.admin.own') + '</h3><p class="note">' + th('aff.admin.own_note') + '</p><div class="adm-promo"><label>' + th('aff.admin.who') + ' <input type="text" id="aff-ow" maxlength="120"></label> <label>' + th('aff.admin.signup') + ' ' + inp('aff-os', '') + '</label> <label>' + th('aff.admin.ongoing') + ' ' + inp('aff-oo', '') + '</label> <label>' + th('aff.admin.months') + ' ' + inp('aff-om', '', 4) + '</label> <label class="line"><input type="checkbox" id="aff-onl"><span>' + th('aff.admin.nolimit') + '</span></label> <button class="btn" data-act="adm-aff-own">' + th('admin.save') + '</button></div>';
+  h += '<h3>' + th('aff.admin.appoint') + '</h3><p class="note">' + th('aff.admin.appoint_note') + '</p><div class="adm-promo"><label>' + th('aff.admin.who') + ' <input type="text" id="aff-cw" maxlength="120"></label> <label>' + th('aff.admin.free_months') + ' ' + inp('aff-cm', '12', 4) + '</label> <button class="btn" data-act="adm-aff-appoint">' + th('aff.admin.appoint_btn') + '</button></div>';
+  h += '<h3>' + th('aff.admin.members') + '</h3>';
+  h += v.members.length ? '<div class="tablewrap"><table class="mk"><tr><th>' + th('aff.person') + '</th><th>ID</th><th>' + th('aff.status') + '</th><th>' + th('aff.admin.referrals') + '</th><th>' + th('aff.admin.owed') + '</th><th>' + th('aff.admin.ready') + '</th><th>' + th('aff.admin.paid') + '</th><th>' + th('aff.admin.own_col') + '</th><th>' + th('aff.admin.how') + '</th><th></th></tr>' +
+    v.members.map(function (m) { return '<tr><td>' + esc(m.email) + '</td><td>' + esc(m.ref_id) + '</td><td>' + th(m.active ? 'aff.admin.in' : 'aff.admin.left', { date: dayText(m.left_at) }) + '</td><td>' + m.referrals + '</td><td>' + money(m.owed, cur) + '</td><td>' + money(m.ready, cur) + (m.ready > 0 ? ' <button class="btn alt" data-act="adm-aff-payout" data-uid="' + m.id + '">' + th('aff.admin.payout') + '</button>' : '') + '</td><td>' + money(m.paid, cur) + '</td><td>' + (m.own ? esc(ownShow(m.own.signup_bp) + ' / ' + ownShow(m.own.ongoing_bp) + ' / ' + (m.own.months === 0 ? tx('aff.own.nolimit') : m.own.months === null ? tx('aff.own.default') : String(m.own.months))) : '') + '</td><td>' + (m.via === 'admin' ? th('aff.admin.chosen', { date: m.free_until ? dayText(m.free_until) : '-' }) : th('aff.admin.self')) + (m.paying ? ' · ' + th('aff.admin.paying') : '') + '</td><td>' + (m.active ? '<button class="btn alt" data-act="adm-aff-remove" data-uid="' + m.id + '">' + th('aff.admin.remove') + '</button>' : '') + '</td></tr>'; }).join('') + '</table></div>' : '<p class="note">' + th('aff.admin.no_members') + '</p>';
+  h += '<h3>' + th('aff.admin.pay_title') + '</h3><p class="note">' + th('aff.admin.pay_note') + '</p><div class="adm-promo"><label>' + th('aff.admin.who_paid') + ' <input type="text" id="aff-yw" maxlength="120"></label> <label>' + th('aff.admin.amount', { cur: esc(cur) }) + ' ' + inp('aff-ya', '', 8) + '</label> <label>' + th('aff.date') + ' <input type="date" id="aff-yd" value="' + esc(v.today) + '"></label> <label>' + th('aff.admin.note') + ' <input type="text" id="aff-yn" maxlength="120"></label> <button class="btn" data-act="adm-aff-pay">' + th('admin.save') + '</button></div>' +
+    '<div class="btns"><button class="btn alt" data-act="adm-aff-recalc">' + th('aff.admin.recalc') + '</button></div><p class="note" id="aff-amsg" role="status"></p>';
+  if (v.payments.length) h += '<div class="tablewrap"><table class="mk"><tr><th>' + th('aff.date') + '</th><th>' + th('aff.admin.referred') + '</th><th>' + th('aff.admin.referrer') + '</th><th>' + th('aff.paid_in') + '</th><th>' + th('aff.admin.kind') + '</th><th>%</th><th>' + th('aff.bonus') + '</th><th>' + th('aff.status') + '</th><th></th></tr>' +
+    v.payments.map(function (p) {
+      var st = p.status === 'owed' ? 'aff.st.owed' : p.status === 'paid' ? 'aff.st.paid' : p.status === 'norate' ? 'aff.st.norate' : p.status === 'refunded' ? 'aff.st.refunded' : 'aff.st.none';
+      return '<tr><td>' + esc(dayText(p.at)) + '</td><td>' + esc(p.referred) + '</td><td>' + esc(p.referrer) + '</td><td>' + money(p.amount, cur) + '</td><td>' + th(p.kind === 'signup' ? 'aff.admin.kind_signup' : p.kind === 'refund' ? 'aff.admin.kind_refund' : 'aff.admin.kind_ongoing') + '</td><td>' + (p.pct === null ? '' : esc(String(p.pct))) + '</td><td>' + money(p.commission, cur) + '</td><td>' + th(st) + (p.note ? ' <span class="note">' + esc(p.note) + '</span>' : '') + '</td><td>' + (p.status === 'owed' ? (p.hold_until > Math.floor(Date.now() / 1000) ? '<span class="note">' + th('aff.admin.holding', { date: dayText(p.hold_until) }) + '</span> ' : '<button class="btn alt" data-act="adm-aff-paid" data-id="' + p.id + '">' + th('aff.admin.mark_paid') + '</button> ') : '') + (p.kind !== 'refund' && p.status !== 'refunded' ? '<button class="btn alt" data-act="adm-aff-refund" data-id="' + p.id + '">' + th('aff.admin.refund') + '</button>' : '') + '</td></tr>';
+    }).join('') + '</table></div>';
+  h += '<h3>' + th('aff.admin.refs') + '</h3>';
+  h += v.referrals.length ? '<div class="tablewrap"><table class="mk"><tr><th>' + th('aff.date') + '</th><th>' + th('aff.admin.referred') + '</th><th>' + th('aff.admin.referrer') + '</th><th>ID</th><th>' + th('aff.admin.signup') + '</th></tr>' +
+    v.referrals.map(function (r) { return '<tr><td>' + esc(dayText(r.at)) + '</td><td>' + esc(r.referred) + '</td><td>' + esc(r.referrer) + '</td><td>' + esc(r.code) + '</td><td>' + esc(bpShow(r.signup_bp)) + '</td></tr>'; }).join('') + '</table></div>' : '<p class="note">' + th('aff.admin.no_refs') + '</p>';
+  if (v.events.length) h += '<h3>' + th('aff.admin.events') + '</h3><ul class="adm-log">' + v.events.map(function (e) { return '<li>' + esc(new Date(e.at * 1000).toLocaleString()) + ' · ' + esc(e.who) + ' · ' + th(e.kind === 'join' ? 'aff.admin.ev_join' : 'aff.admin.ev_leave') + '</li>'; }).join('') + '</ul>';
+  if (v.log.length) h += '<h3>' + th('admin.log_title') + '</h3><ul class="adm-log">' + v.log.map(function (l) { return '<li>' + esc(new Date(l.t * 1000).toLocaleString()) + ' · ' + esc(l.who) + ' · ' + esc(l.what) + '</li>'; }).join('') + '</ul>';
+  return h + '</div>';
+}
+async function admAffAct(name, el) {
+  var a = adm(), msg = $('#aff-amsg'), val = function (id) { var e = $('#' + id); return e ? e.value : ''; };
+  try {
+    if (name === 'adm-aff-default') a.aff = await api('/api/admin/affiliate/default', { body: { signup: val('aff-ds'), ongoing: val('aff-do'), months: val('aff-dm') } });
+    else if (name === 'adm-aff-promo') a.aff = await api('/api/admin/affiliate/promo', { body: { name: val('aff-pn'), start: val('aff-ps'), end: val('aff-pe'), signup: val('aff-pgs'), ongoing: val('aff-pgo'), months: val('aff-pgm') } });
+    else if (name === 'adm-aff-promo-del') a.aff = await api('/api/admin/affiliate/promo/delete', { body: { id: Number(el.dataset.id) } });
+    else if (name === 'adm-aff-own') a.aff = await api('/api/admin/affiliate/own', { body: { who: val('aff-ow'), signup: val('aff-os'), ongoing: val('aff-oo'), months: val('aff-om'), nolimit: document.getElementById('aff-onl').checked } });
+    else if (name === 'adm-aff-pay') a.aff = await api('/api/admin/affiliate/payment', { body: { who: val('aff-yw'), amount: val('aff-ya'), date: val('aff-yd'), note: val('aff-yn') } });
+    else if (name === 'adm-aff-paid') a.aff = await api('/api/admin/affiliate/paid', { body: { id: Number(el.dataset.id) } });
+    else if (name === 'adm-aff-appoint') a.aff = await api('/api/admin/affiliate/appoint', { body: { who: val('aff-cw'), months: val('aff-cm') } });
+    else if (name === 'adm-aff-remove') a.aff = await api('/api/admin/affiliate/remove', { body: { user_id: Number(el.dataset.uid) } });
+    else if (name === 'adm-aff-money') a.aff = await api('/api/admin/affiliate/money', { body: { hold: val('aff-mh'), min: val('aff-mm'), day: val('aff-md') } });
+    else if (name === 'adm-aff-refund') a.aff = await api('/api/admin/affiliate/refund', { body: { id: Number(el.dataset.id) } });
+    else if (name === 'adm-aff-payout') a.aff = await api('/api/admin/affiliate/payout', { body: { user_id: Number(el.dataset.uid) } });
+    else if (name === 'adm-aff-recalc') a.aff = await api('/api/admin/affiliate/recalc', { body: {} });
+    setMain(admHtml()); say(tx('admin.saved'), true);
+  } catch (e) { if (msg) msg.textContent = e.message; else say(e.message); }
+}
+function themeNow() {
+  try { var t = localStorage.getItem('ta_theme'); if (t === 'light' || t === 'auto' || t === 'dark') return t; } catch (_) { /* no storage */ }
+  return 'dark';
+}
+function applyTheme(t) { document.documentElement.setAttribute('data-theme', t); }
+applyTheme(themeNow());
+function themeRow() {
+  var cur = themeNow();
+  var opt = function (v, k) { return '<option value="' + v + '"' + (cur === v ? ' selected' : '') + '>' + th(k) + '</option>'; };
+  return '<label class="sub" for="theme">' + th('settings.theme') + '</label><select id="theme" data-act="theme">' +
+    opt('dark', 'settings.theme.dark') + opt('light', 'settings.theme.light') + opt('auto', 'settings.theme.auto') + '</select>';
 }
 function langCodes() { return ((S.pub && S.pub.languages) || [{ code: 'en' }]).map(function (l) { return l.code; }); }
 function pickLang() {
@@ -51,8 +318,13 @@ async function setupLang() {
 function setMain(html) {
   var el = $('#main');
   if (!el) return;
+  var ob = document.querySelector('button.tip[aria-expanded="true"]'), ok = null, oi = 0;   // keep an open note open through a redraw
+  if (ob) { ok = ob.dataset.tip; oi = Array.prototype.indexOf.call(document.querySelectorAll('button.tip[data-tip="' + ok + '"]'), ob); }
+  tipClose();
   el.innerHTML = html;
+  if (ok) { var again = document.querySelectorAll('button.tip[data-tip="' + ok + '"]')[oi]; if (again) tipToggle(again); }
   startSlider();
+  eduWire();
   Array.prototype.forEach.call(el.querySelectorAll('.bar i[data-w]'), function (i) {
     var w = parseFloat(i.getAttribute('data-w'));
     i.style.width = Math.max(0, Math.min(100, isNaN(w) ? 0 : w)) + '%';
@@ -165,33 +437,11 @@ async function watchAd(sym, tf, closeT) {
 }
 
 /* ---------------------------------------------------------------- pieces */
-function bars(p) {
-  var rows = ['up', 'down', 'sideways'].map(function (k) { return [k, p[k]]; })
-    .sort(function (a, b) { return (b[1] || 0) - (a[1] || 0); });
-  return rows.map(function (r, i) {
-    var k = r[0], v = r[1];
-    return '<div class="row' + (i === 0 ? ' top' : '') + '"><span>' + th('dir.' + k) + '</span><div class="bar"><i class="c-' + k + '" data-w="' + (v || 0) +
-      '"></i></div><span class="pct">' + (v == null ? '-' : v.toFixed(1) + '%') + '</span></div>';
-  }).join('');
-}
 function past(p) {
   if (!p || !p.n) return '<div class="blk"><h3>' + th('past.title', { n: 0 }) + '</h3><div class="note">' + th('past.none') + '</div></div>';
-  return '<div class="blk"><h3>' + th('past.title', { n: p.n }) + (p.few ? '<span class="badge">' + th('past.few') + '</span>' : '') + '</h3>' + bars(p) +
+  var parts = ['up', 'down', 'sideways'].map(function (k) { return th('dir.' + k) + ' ' + (p[k] == null ? '-' : p[k].toFixed(0) + '%'); }).join(' · ');
+  return '<div class="blk"><h3>' + th('past.title', { n: p.n }) + (p.few ? '<span class="badge">' + th('past.few') + '</span>' : '') + '</h3><div class="pastline">' + parts + '</div>' +
     (p.few ? '<div class="note">' + th('past.short', { n: p.candles }) + '</div>' : '') + '</div>';
-}
-function web(w) {
-  var h = '<div class="blk"><h3>' + th('web.title') + ' <span class="note">' + th('web.estimate') + '</span></h3>';
-  if (!w || w.status === 'off') h += '<div class="note">' + th('web.off') + '</div>';
-  else if (w.status === 'no_key' || w.status === 'error') h += '<div class="note">' + th('web.unavailable') + '</div>';
-  else h += bars(w) + (w.basis ? '<div class="note">' + esc(w.basis) + '</div>' : '');
-  return h + '</div>';
-}
-function tgt(t) {
-  if (!t || !t.length) return '';
-  var one = t.length === 1 && t[0][0] === 'target';
-  var txt = one ? esc(tx('tgt.one', { v: px(t[0][1]) })) :
-    esc(tx('tgt.many', { v: t.map(function (x) { return x[0] + ' ' + px(x[1]); }).join(' · ') }));
-  return '<div class="tgt">' + txt + ' <span class="note">' + th('tgt.info') + '</span></div>';
 }
 function lockedTitle(a) { return a.count ? tx('sig.count', { n: a.count }) : tx('locked.title'); }
 function watchBtn(a, cls) {
@@ -199,7 +449,7 @@ function watchBtn(a, cls) {
     th('locked.button') + '</button>';
 }
 function card(sym, tf, a, st) {
-  var h = '<div class="card"><h2><span>' + esc(tf) + '</span><span class="sub">' + esc(sym) + '</span></h2>';
+  var h = '<div class="card"><h2><span>' + esc(tf) + '</span><span class="sub">' + esc(symLabel(sym)) + '</span></h2>';
   if (!a) {
     var m = st && st.state === 'loading' ? th('card.loading_history', { msg: st.msg }) :
       st && st.state === 'error' ? '<span class="err">' + esc(st.msg) + '</span>' : th('card.waiting');
@@ -232,12 +482,12 @@ function backBtn() { return '<div class="btns top"><button class="btn alt" data-
 function detailView(a, k) {
   var p = (a.patterns || [])[k];
   if (!p) return backBtn();
-  return backBtn() + chartBtn(a) + '<div class="card"><h2><span>' + esc(p.name) + '</span><span class="sub">' + esc(a.tf) + ' · ' + esc(a.symbol) + '</span></h2>' +
+  return backBtn() + chartBtn(a) + '<div class="card"><h2><span>' + esc(p.name) + '</span><span class="sub">' + esc(a.tf) + ' · ' + esc(symLabel(a.symbol)) + '</span></h2>' +
     '<div class="meta">' + (a.price != null ? th('card.meta_price', { closed: a.close_label, price: a.price, next: a.next_close_label })
       : th('card.meta', { closed: a.close_label, next: a.next_close_label })) + '</div>' +
     '<div><span class="fam">' + esc(p.family) + '</span></div>' +
-    (p.detail ? '<div class="det">' + esc(p.detail) + '</div>' : '') + (p.writeup ? '<p class="wu">' + esc(p.writeup) + '</p>' : '') + tgt(p.target) +
-    '<div class="cols">' + past(p.past) + web(p.web) + '</div></div>';
+    (p.detail ? '<div class="det">' + esc(p.detail) + '</div>' : '') + (p.writeup ? '<p class="wu">' + esc(p.writeup) + '</p><p class="note wuf">' + th('writeup.footer') + '</p>' : '') +
+    '<div class="cols">' + past(p.past) + '</div></div>';
 }
 function chartBtn(a) {
   if (!S.me.plan || !S.me.plan.chart || S.me.tfs.indexOf(a.tf) < 0) return '';
@@ -248,7 +498,8 @@ function pageView() {
   if (g.idx != null) return detailView(g.a, g.idx);
   return backBtn() + chartBtn(g.a) + card(g.a.symbol, g.a.tf, g.a, null);
 }
-function drawNow() { setMain(S.page ? pageView() : nowView()); }
+function guideOn() { return !!(S.me && S.me.guide && !S.guideOff); }
+function drawNow() { if (guideOn()) { setMain(guideView()); return; } setMain(S.page ? pageView() : tabHead('now') + nowView()); }
 async function openClose(sym, tf, ct) {
   if (!S.me || (S.me.ack && S.me.ack.needed) || S.me.pairs.indexOf(sym) < 0) return;
   try {
@@ -351,6 +602,7 @@ function authView() {
     '<label class="sub" for="email">' + th('auth.email') + '</label><input id="email" type="email" autocomplete="email" required>' +
     '<label class="sub" for="pw">' + th(login ? 'auth.password' : 'auth.password_new') + '</label>' +
     '<input id="pw" type="password" autocomplete="' + (login ? 'current-password' : 'new-password') + '" required minlength="' + (login ? 1 : 8) + '">' +
+    (login ? '' : '<label class="sub" for="ref">' + th('auth.ref') + '</label><input id="ref" type="text" autocomplete="off" autocapitalize="characters" maxlength="20" placeholder="TA-XXXXXX" value="' + esc(S.ref || '') + '"><p class="note">' + th('auth.ref_note') + '</p>') +
     (login ? '' : '<label class="line"><input id="accept" type="checkbox"><span>' + th('auth.accept') + ' <a href="/terms" target="_blank" rel="noopener">' + th('auth.read_notice') + '</a></span></label><p class="note">' + th('auth.adult') + '</p>') +
     '<div id="msg" class="err" role="alert"></div>' +
     '<div class="btns"><button class="btn" type="submit">' + th(login ? 'auth.login' : 'auth.create') + '</button></div></form></div>' +
@@ -368,19 +620,30 @@ function shell() {
   if (m.plan && m.plan.custom_rules > 0) items.push(['rules', 'nav.rules']);
   items.push(['strategy', 'nav.strategy']);
   if (m.plan && m.plan.live_alerts > 0) items.push(['live', 'nav.live']);
-  if (m.plan && m.plan.futures) items.push(['futures', 'nav.futures']);
-  if (m.plan && m.plan.whales) items.push(['whales', 'nav.whales']);
+  if (m.plan && m.plan.futures && hasFutures()) items.push(['futures', 'nav.futures']);      // futures numbers exist only for futures pairs
+  if (m.plan && m.plan.whales && hasFutures()) items.push(['whales', 'nav.whales']);
   if (m.plan && m.plan.requests) items.push(['request', 'nav.request']);
   items.push(['alerts', 'nav.alerts'], ['settings', 'nav.settings']);
-  var nav = items.map(function (it) {
-    return '<button class="' + (S.tab === it[0] ? 'on' : '') + '" data-act="tab" data-tab="' + it[0] + '">' + th(it[1]) + '</button>';
-  }).join('');
+  if (m.admin) items.push(['admin', 'nav.admin']);
+  if (viewNow() === 'simple') items = items.filter(function (it) { return SIMPLE_TABS.indexOf(it[0]) >= 0; });
+  var GROUPS = [['nav.g.watch', ['now', 'history', 'chart', 'live']], ['nav.g.test', ['backtest', 'mock', 'rules', 'strategy']],
+    ['nav.g.info', ['market', 'futures', 'whales', 'news', 'calendar']], ['nav.g.me', ['alerts', 'request', 'settings', 'admin']]];
+  var byKey = {}, curLabel = '';
+  items.forEach(function (it) { byKey[it[0]] = it[1]; if (S.tab === it[0]) curLabel = th(it[1]); });
+  var nav = '<details class="menu"><summary><span>' + th('nav.menu') + ' \u00B7 <b>' + curLabel + '</b></span></summary><div class="menubody">' +
+    GROUPS.map(function (g) {
+      var here = g[1].filter(function (k) { return byKey[k]; });
+      if (!here.length) return '';
+      return '<div class="mgrp"><div class="mhead">' + th(g[0]) + '</div>' + here.map(function (k) {
+        return '<button class="' + (S.tab === k ? 'on' : '') + '" data-act="tab" data-tab="' + k + '">' + th(byKey[k]) + '</button>';
+      }).join('') + '</div>';
+    }).join('') + (viewNow() === 'simple' ? '<div class="mgrp"><button class="btn alt" data-act="view-full">' + th('guide.show_all') + '</button></div>' : '') + '</div></details>';
   var pairs = (m.pairs.length > 1) ? m.pairs.map(function (p) {
-    return '<button class="chip' + (S.pair === p ? ' on' : '') + '" data-act="pair" data-pair="' + esc(p) + '">' + esc(p) + '</button>';
+    return '<button class="chip' + (S.pair === p ? ' on' : '') + '" data-act="pair" data-pair="' + esc(p) + '">' + esc(symLabel(p)) + '</button>';
   }).join('') : '';
   return '<header><div><h1>' + esc(m.config.app_name) + '</h1><div class="sub" id="now"></div></div>' +
     '<button class="chip" data-act="logout">' + th('nav.logout') + '</button></header><nav>' + nav + pairs + '</nav>' +
-    '<main id="main"></main><div class="notice">' + th('notice.short') + ' <a href="/terms">' + th('notice.link') + '</a></div>';
+    '<div id="notices">' + noticesHtml() + '</div><main id="main"></main><div class="notice">' + th('notice.short') + ' <a href="/terms">' + th('notice.link') + '</a></div>';
 }
 
 /* What Max has, as pictures and key words. Shown to people who do not have Max. It slides by itself and can be swiped. */
@@ -414,9 +677,61 @@ function startSlider() {
     box.scrollTo({ left: box.scrollLeft + w >= box.scrollWidth - 4 ? 0 : box.scrollLeft + w, behavior: 'smooth' });
   }, 3500);
 }
+var EDU_LABEL = { candle: 'edu.candle', pattern: 'edu.pattern', indicator: 'edu.indicator', extra: 'edu.news' };
+function eduBody(it) {
+  return '<div class="etxt"><h3>' + th(EDU_LABEL[it.kind] || 'edu.news') + '</h3><div class="eduname">' + esc(it.name) + '</div><p class="note">' + esc(it.text) + '</p></div>';
+}
+function eduImg(it, small) {
+  return it.img ? '<div class="eimg' + (small ? ' sm' : '') + '">' + it.img + '</div>' : '';      // the drawing is made by our own server code
+}
+function eduSlide(it) {
+  return '<div class="eslide' + (it.img ? ' withimg' : '') + '">' + eduImg(it, false) + eduBody(it) + '</div>';
+}
+function eduRow(it) {
+  return '<div class="eduq' + (it.img ? ' withimg' : '') + '">' + eduImg(it, true) + eduBody(it) + '</div>';
+}
+function eduBlock() {
+  var e = S.edu;
+  if (!e || !e.slides || !e.slides.length) return '';
+  var slides = e.slides.filter(function (x) { return x.name; }).map(eduSlide);
+  slides.push('<div class="eslide"><div class="etxt"><h3>' + th('edu.past') + '</h3><p class="note">' + th('edu.past_note') + '</p><div class="btns"><button class="btn alt" data-act="edu-past">' + th('edu.past') + '</button></div></div></div>');
+  var dots = slides.map(function (_, i) {
+    return '<button type="button" class="edot" data-act="edu-go" data-i="' + i + '" aria-label="' + th('edu.go', { n: i + 1 }) + '"></button>';
+  }).join('');
+  return '<div class="edubox"><div class="tabhead"><span>' + th('edu.title') + ' · ' + th('edu.week', { n: e.week }) + '</span>' + tip('edu') + '</div>' +
+    '<div class="card"><div class="eslider" id="eduslider">' + slides.join('') + '</div><div class="edots">' + dots + '</div></div>' +
+    '<p class="note">' + th('edu.disclaimer') + '</p></div>';
+}
+function eduPastView() {
+  var list = S.eduPast || [];
+  var h = '<div class="btns top"><button class="btn alt" data-act="edu-back">' + th('edu.back') + '</button></div><h2>' + th('edu.past') + '</h2>';
+  if (!list.length) return h + '<div class="card"><p class="note">' + th('edu.empty') + '</p></div>';
+  return h + list.map(function (w) {
+    return '<div class="card"><h3>' + th('edu.week', { n: w.week }) + ' · ' + esc(w.starts) + '</h3>' + w.slides.map(eduRow).join('') + '</div>';
+  }).join('') + '<p class="note">' + th('edu.disclaimer') + '</p>';
+}
+async function loadEdu() {
+  if (S.edu && Date.now() - S.eduAt < 3600000) return;
+  try { S.edu = await api('/api/edu'); S.eduAt = Date.now(); } catch (_) { /* the tips are only extra: the alerts do not wait for them */ }
+}
+function eduWire() {
+  var el = $('#eduslider');
+  if (!el) return;
+  var dots = el.parentNode.querySelectorAll('.edot');
+  function mark() { Array.prototype.forEach.call(dots, function (d, i) { d.className = 'edot' + (i === (S.eduIdx || 0) ? ' on' : ''); }); }
+  el.scrollLeft = (S.eduIdx || 0) * el.clientWidth;          // the page redraws every 15 seconds: stay on the slide the person was reading
+  mark();
+  el.addEventListener('scroll', function () {
+    var i = el.clientWidth ? Math.round(el.scrollLeft / el.clientWidth) : 0;
+    if (i !== S.eduIdx) { S.eduIdx = i; mark(); }
+  }, { passive: true });
+}
 function nowView() {
   var d = S.latest, h = '';
   if (!d) return '<p class="note">' + th('common.loading') + '</p>';
+  if (S.eduView === 'past') return eduPastView();
+  h += eduBlock();
+  if (S.me.plan && S.me.plan.alerts && S.me.plan.alerts.count === 0) h += '<div class="card"><p class="note">' + th('now.no_alerts', { n: S.me.plan.alerts.slots }) + '</p><div class="btns"><button class="btn" data-act="tab" data-tab="settings">' + th('now.no_alerts_go') + '</button></div></div>';
   h += maxSlider();
   h += '<div class="grid">' + d.timeframes.map(function (tf) {
     return card(S.pair, tf, (d.items[S.pair] || {})[tf], (d.status[S.pair] || {})[tf]);
@@ -429,20 +744,19 @@ async function historyView() {
   if (!H.length) return '<div class="card"><p class="note">' + th('hist.empty') + '</p></div>';
   var rows = H.map(function (a) {
     if (a.status === 'locked') {
-      return '<tr><td>' + esc(a.close_label) + '</td><td>' + esc(a.tf) + '</td><td colspan="3"><span class="n">' + esc(lockedTitle(a)) + '</span> ' + watchBtn(a, ' alt') + '</td></tr>';
+      return '<tr><td>' + esc(a.close_label) + '</td><td>' + esc(a.tf) + '</td><td colspan="2"><span class="n">' + esc(lockedTitle(a)) + '</span> ' + watchBtn(a, ' alt') + '</td></tr>';
     }
     if (!a.patterns || !a.patterns.length) {
-      return '<tr><td>' + esc(a.close_label) + '</td><td>' + esc(a.tf) + '</td><td class="note" colspan="3">' +
+      return '<tr><td>' + esc(a.close_label) + '</td><td>' + esc(a.tf) + '</td><td class="note" colspan="2">' +
         (a.status === 'no_pattern' ? th('hist.no_pattern') : esc(a.message || a.status)) + '</td></tr>';
     }
     return a.patterns.map(function (p) {
       var pa = p.past && p.past.n ? [p.past.up, p.past.down, p.past.sideways].map(function (x) { return x.toFixed(0); }).join(' / ') + ' (n=' + p.past.n + ')' : '-';
-      var wb = p.web && p.web.status === 'ok' ? [p.web.up, p.web.down, p.web.sideways].map(function (x) { return x.toFixed(0); }).join(' / ') : '-';
-      return '<tr><td>' + esc(a.close_label) + '</td><td>' + esc(a.tf) + '</td><td>' + esc(p.name) + '</td><td>' + pa + '</td><td>' + wb + '</td></tr>';
+      return '<tr><td>' + esc(a.close_label) + '</td><td>' + esc(a.tf) + '</td><td>' + esc(p.name) + '</td><td>' + pa + '</td></tr>';
     }).join('');
   }).join('');
   return '<div class="card tablewrap"><table><tr><th>' + th('hist.closed') + '</th><th>' + th('hist.tf') + '</th><th>' + th('hist.pattern') + '</th><th>' +
-    th('hist.past') + '</th><th>' + th('hist.web') + '</th></tr>' + rows + '</table></div>';
+    th('hist.past') + '</th></tr>' + rows + '</table></div>';
 }
 
 function alertsView() {
@@ -567,7 +881,7 @@ function liveRow(a) {
 }
 async function liveView() {
   var L = await api('/api/live');
-  var pairs = L.symbols.map(function (s) { return '<option value="' + esc(s) + '">' + esc(s) + '</option>'; }).join('');
+  var pairs = L.symbols.map(function (s) { return '<option value="' + esc(s) + '">' + esc(symLabel(s)) + '</option>'; }).join('');
   var mets = Object.keys(METRIC_NAME).filter(function (k) { return L.metrics[k]; }).map(function (k) { return '<option value="' + esc(k) + '">' + th(METRIC_NAME[k] || 'metric.price') + '</option>'; }).join('');
   var ops = liveOps(true, !!(S.me.plan.live_range && L.range_metrics.indexOf('price') >= 0));
   S.liveMetrics = L.metrics; S.liveRange = S.me.plan.live_range ? L.range_metrics : [];
@@ -595,14 +909,14 @@ function sideBar(label1, label2, ratio) {
   var p = Math.round(ratio / (1 + ratio) * 100);
   return '<div class="det">' + esc(label1) + ' ' + p + '% · ' + esc(label2) + ' ' + (100 - p) + '%</div><meter min="0" max="100" value="' + p + '"></meter>';
 }
-function futRow(name, body) { return '<div class="pat"><div><span class="n">' + th(name) + '</span></div>' + body + '</div>'; }
+function futRow(name, body) { return '<div class="pat"><div><span class="n">' + thl(name) + '</span></div>' + body + '</div>'; }
 function futCard(sym, d) {
   var v = d.values || {};
   if (!d.ts) return '<div class="card"><h2>' + esc(sym) + '</h2><p class="note">' + th('fut.none') + '</p></div>';
   var fund = v.funding_rate == null ? th('fut.na') : esc(mval('funding_rate', v.funding_rate)) +
     (d.next_funding ? ' <span class="note">' + th('fut.next', { time: new Date(d.next_funding).toLocaleTimeString() }) + '</span>' : '');
   var cvd = v.cvd_1h == null ? th('fut.na') : (v.cvd_1h >= 0 ? '▲ ' : '▼ ') + esc(mval('cvd_1h', v.cvd_1h)) + ' <span class="note">' + th(v.cvd_1h >= 0 ? 'fut.up' : 'fut.down') + '</span>';
-  var liq = d.liq ? '<div class="det">' + th('fut.liq_line', { l: mval('liq_long', d.liq.long), s: mval('liq_short', d.liq.short) }) + '</div>' : '';
+  var liq = d.liq ? '<div class="det">' + th('fut.liq_line', { l: mval('liq_long', d.liq.long), s: mval('liq_short', d.liq.short) }) + tip('liqd') + '</div>' : '';
   return '<div class="card"><h2>' + esc(sym) + '</h2>' +
     futRow('metric.open_interest', '<div>' + esc(mval('open_interest', v.open_interest)) + '</div>') +
     futRow('metric.funding_rate', '<div>' + fund + '</div>') +
@@ -711,7 +1025,7 @@ async function rulesView() {
       '<button class="btn alt" data-act="rule-del" data-id="' + esc(r.id) + '">' + th('rules.delete') + '</button></div></div>';
   }).join('') : '<p class="note">' + th('rules.none') + '</p>';
   var hits = R.hits.length ? R.hits.map(function (h) {
-    return '<div class="pat"><div><span class="n">' + esc(h.name) + '</span> ' + esc(h.symbol) + ' ' + esc(h.tf) + '</div><div>' + esc(h.detail) + '</div>' +
+    return '<div class="pat"><div><span class="n">' + esc(h.name) + '</span> ' + esc(symLabel(h.symbol)) + ' ' + esc(h.tf) + '</div><div>' + esc(h.detail) + '</div>' +
       '<div class="det">' + esc(new Date(h.close_t).toLocaleString()) + '</div></div>';
   }).join('') : '<p class="note">' + th('rules.no_hits') + '</p>';
   var form = R.rules.length >= R.max ? '<p class="note">' + th('rules.full', { n: R.max }) + '</p>' :
@@ -730,7 +1044,9 @@ async function strategyView() {
     var btn = R.allowed ? '<div class="btns"><button class="btn alt" data-act="strat-toggle" data-key="' + esc(it.key) + '" data-on="' + (on[it.key] ? '1' : '0') + '">' +
       th(on[it.key] ? 'strategy.switch_off' : 'strategy.switch_on') + '</button></div>' : '';
     var set = '';
-    if (R.allowed) {
+    if (R.allowed && !(S.me.plan && S.me.plan.edit_params)) {
+      set = '<p class="note">' + th('strategy.fixed') + '</p>';
+    } else if (R.allowed) {
       var mine = R.mine[it.key] || {};
       var changed = Object.keys(mine).length > 0;
       set = '<details' + (S.openStrat === it.key ? ' open' : '') + '><summary>' + th('strategy.settings') + (changed ? ' · ' + th('strategy.yours') : '') + '</summary>' +
@@ -757,7 +1073,7 @@ async function strategyView() {
   var hits = '';
   if (R.allowed) {
     hits = '<div class="card"><h2>' + th('strategy.hits') + '</h2>' + (R.hits.length ? R.hits.map(function (h) {
-      return '<div class="pat"><div><span class="n">' + esc(h.name) + '</span> ' + esc(h.symbol) + ' ' + esc(h.tf) + ' ' + tx(BIAS_WORD[h.bias] || BIAS_WORD.any) + '</div>' +
+      return '<div class="pat"><div><span class="n">' + esc(h.name) + '</span> ' + esc(symLabel(h.symbol)) + ' ' + esc(h.tf) + ' ' + tx(BIAS_WORD[h.bias] || BIAS_WORD.any) + '</div>' +
         '<div class="det">' + esc(new Date(h.close_t).toLocaleString()) + '</div></div>';
     }).join('') : '<p class="note">' + th('strategy.no_hits') + '</p>') + '</div>';
   }
@@ -791,7 +1107,7 @@ async function chartView() {
     }).join('') : '<span class="note">' + th('chart.no_layouts') + '</span>') + '</div>' +
       '<div class="lrow"><input id="chart-name" type="text" maxlength="30" placeholder="' + th('chart.layout_name') + '"><button class="btn alt" data-act="chart-save">' + th('chart.save') + '</button></div>';
   }
-  return '<div class="card"><h2><span>' + esc(sym) + '</span><span class="sub">' + esc(c.tf) + '</span></h2><div class="chips">' + tfs + '</div><div class="chips">' + types + '</div>' + indBox(R, c) + '<div id="drawbox">' + drawBox(R, c) + '</div><div id="replaybox">' + replayBox(R, c) + '</div>' + lay +
+  return '<div class="card"><h2><span>' + esc(symLabel(sym)) + '</span><span class="sub">' + esc(c.tf) + '</span></h2><div class="chips">' + tfs + '</div><div class="chips">' + types + '</div>' + indBox(R, c) + '<div id="drawbox">' + drawBox(R, c) + '</div><div id="replaybox">' + replayBox(R, c) + '</div>' + lay +
     '<div id="msg" role="status"></div>' +
     (R.bars.length ? '<div class="legend">' + th('chart.legend') + '</div><div id="chartbox"></div><div id="chartread" class="note" aria-live="polite">' + th('chart.hint') + '</div>' : '<p class="note">' + th('chart.no_data') + '</p>') +
     '</div><div id="chartdetail"></div><p class="note">' + th('chart.disclaimer') + '</p>';
@@ -818,13 +1134,14 @@ function indBox(R, c) {
   var active = c.ind.map(function (it, i) {
     var k = cat[it.key];
     if (!k) return '';
-    var inputs = k.params.length ? k.params.map(function (p) {
+    var own = !!(S.me.plan && S.me.plan.edit_params);
+    var inputs = !own ? '<p class="note">' + th('chart.ind.fixed') + '</p>' : k.params.length ? k.params.map(function (p) {
       return '<label class="sub">' + esc(p.label) + ' <span class="note">(' + p.min + ' – ' + p.max + ', ' + th('strategy.default') + ' ' + p.default + ')</span>' +
         '<input type="number" inputmode="decimal" data-iidx="' + i + '" data-pname="' + esc(p.name) + '" value="' + esc(it.params[p.name]) + '" min="' + p.min + '" max="' + p.max + '" step="' + (p.kind === 'int' ? 1 : 'any') + '"></label>';
     }).join('') : '<p class="note">' + th('chart.ind.nonum') + '</p>';
     return '<details' + (c.indEdit === i ? ' open' : '') + '><summary>' + esc(indLabel(k, it)) + '</summary>' + inputs +
       '<div class="err" role="alert" data-imsg="' + i + '"></div><div class="btns">' +
-      (k.params.length ? '<button class="btn" data-act="ind-apply" data-i="' + i + '">' + th('chart.ind.apply') + '</button><button class="btn alt" data-act="ind-reset" data-i="' + i + '">' + th('chart.ind.reset') + '</button>' : '') +
+      (own && k.params.length ? '<button class="btn" data-act="ind-apply" data-i="' + i + '">' + th('chart.ind.apply') + '</button><button class="btn alt" data-act="ind-reset" data-i="' + i + '">' + th('chart.ind.reset') + '</button>' : '') +
       '<button class="btn alt" data-act="ind-remove" data-i="' + i + '">' + th('chart.ind.remove') + '</button></div></details>';
   }).join('');
   function adds(kind) {
@@ -967,9 +1284,62 @@ function signalsCard() {
   var boxes = sg.choosable.map(function (s) {
     return '<label><input type="checkbox" name="sig" value="' + esc(s) + '"' + (sg.chosen.indexOf(s) >= 0 ? ' checked' : '') + '> ' + esc(s) + '</label>';
   }).join('');
-  return '<div class="card"><h2>' + th('settings.signals.title') + '</h2><p class="note">' + th('settings.signals.fixed', { list: sg.fixed.join(', ') }) + '</p>' +
-    '<p class="note">' + th('settings.signals.pick', { n: sg.slots }) + '</p><div class="checks">' + boxes + '</div>' +
+  return '<div class="card"><h2>' + th('settings.signals.title') + tip('signals') + '</h2>' + (sg.fixed.length ? '<p class="note">' + th('settings.signals.fixed', { list: sg.fixed.join(', ') }) + '</p>' : '') +
+    '<p class="note">' + th(sg.fixed.length ? 'settings.signals.pick' : 'settings.signals.pick_any', { n: sg.slots }) + '</p><div class="checks">' + boxes + '</div>' +
     '<div class="btns"><button class="btn" data-act="save-signals">' + th('settings.save') + '</button></div><div id="msg2" role="status"></div></div>';
+}
+
+
+// ---------------------------------------------------------------- Your alerts: a signal + a timeframe each, up to the plan's number
+function alOptions(cat, sel) {
+  var fam = cat.families.map(function (f) { return '<option value="family:' + esc(f) + '"' + (sel === 'family:' + f ? ' selected' : '') + '>' + esc(f) + '</option>'; }).join('');
+  var pat = cat.patterns.map(function (p) { return '<option value="pattern:' + esc(p) + '"' + (sel === 'pattern:' + p ? ' selected' : '') + '>' + esc(p.replace('[x]%', tx('settings.alerts.levels'))) + '</option>'; }).join('');
+  return '<optgroup label="' + th('settings.alerts.types') + '">' + fam + '</optgroup><optgroup label="' + th('settings.alerts.patterns') + '">' + pat + '</optgroup>';
+}
+function alertsCard() {
+  var a = S.al;
+  if (!a || !S.me.plan || !S.me.plan.alerts) return '';
+  var n = a.cat.slots, rows = a.draft.map(function (it, i) {
+    return '<div class="alrow"><select class="alsig" aria-label="' + th('settings.alerts.signal') + '">' + alOptions(a.cat, it.kind + ':' + it.name) + '</select>' +
+      '<select class="altf" aria-label="' + th('settings.alerts.tf') + '">' + a.cat.timeframes.map(function (t) { return '<option value="' + esc(t) + '"' + (it.tf === t ? ' selected' : '') + '>' + esc(t) + '</option>'; }).join('') + '</select>' +
+      '<button class="btn alt" data-act="al-del" data-i="' + i + '">' + th('settings.alerts.remove') + '</button></div>';
+  }).join('');
+  var full = a.draft.length >= n;
+  return '<div class="card" id="alcard"><h2>' + th('settings.alerts.title') + '</h2><p class="note">' + th('settings.alerts.note', { n: n }) + '</p>' +
+    '<p class="note"><b>' + th('settings.alerts.count', { k: a.draft.length, n: n }) + '</b></p>' +
+    (rows || '<p class="note">' + th('settings.alerts.none') + '</p>') +
+    '<div class="btns"><button class="btn alt" data-act="al-add"' + (full ? ' disabled' : '') + '>' + th('settings.alerts.add') + '</button><button class="btn" data-act="al-save">' + th('settings.save') + '</button></div>' +
+    (full ? '<p class="note">' + th('settings.alerts.full', { n: n }) + '</p>' : '') +
+    '<p class="note">' + th('settings.alerts.tfnote') + '</p><div id="msg3" role="status"></div></div>';
+}
+function alRead() {
+  var rows = document.querySelectorAll('#alcard .alrow');
+  if (!rows.length && !S.al.draft.length) return;
+  S.al.draft = Array.prototype.map.call(rows, function (r) {
+    var v = r.querySelector('.alsig').value, i = v.indexOf(':');
+    return { kind: v.slice(0, i), name: v.slice(i + 1), tf: r.querySelector('.altf').value };
+  });
+}
+function alRedraw() { var el = $('#alcard'); if (el) el.outerHTML = alertsCard(); }
+async function alAct(name, el) {
+  var a = S.al;
+  if (!a) return;
+  alRead();
+  if (name === 'al-add') {
+    if (a.draft.length >= a.cat.slots) return;
+    var last = a.draft[a.draft.length - 1];
+    a.draft.push({ kind: last ? last.kind : 'family', name: last ? last.name : a.cat.families[0], tf: a.cat.timeframes[Math.min(a.cat.timeframes.length - 1, last ? a.cat.timeframes.indexOf(last.tf) + 1 : 0)] });
+    alRedraw();
+  } else if (name === 'al-del') {
+    a.draft.splice(Number(el.dataset.i), 1); alRedraw();
+  } else if (name === 'al-save') {
+    var m = $('#msg3');
+    try {
+      await api('/api/my-alerts', { body: { items: a.draft } });
+      await loadMe(); await loadLatest(); render();
+      var m2 = $('#msg3'); if (m2) { m2.className = 'ok'; m2.textContent = tx('settings.alerts.saved'); }
+    } catch (e) { if (m) { m.className = 'err'; m.textContent = e.message; } }
+  }
 }
 
 function langRow() {
@@ -987,15 +1357,16 @@ async function billingCard() {
   try { B = await api('/api/billing'); } catch (e) { return ''; }
   var t = B.trial, parts = [];
   if (B.subscribed) {
-    parts.push('<p class="note">' + th('billing.subscribed', { plan: B.plan === 'max' ? 'Max' : 'Basic' }) + '</p>');
+    parts.push('<p class="note">' + th('billing.subscribed', { plan: B.plan === 'max' ? 'Pro Max' : 'Pro' }) + '</p>' + pricesBlock(B));
     if (B.payments) parts.push('<div class="btns"><button class="btn alt" data-act="bill-portal">' + th('billing.manage') + '</button></div>');
   } else {
     if (t.active) parts.push('<p class="note">' + th('billing.trial_active', { date: new Date(t.ends * 1000).toLocaleDateString() }) + '</p>');
+    parts.push(pricesBlock(B));
     if (t.available) parts.push('<div class="btns"><button class="btn" data-act="bill-trial">' + th('billing.trial_start', { n: t.days }) + '</button></div>');
     if (B.payments) {
       if (t.available2) parts.push('<p class="note">' + th('billing.trial2', { n: t.days2 }) + '</p>');
       parts.push('<div class="btns">' + B.paid_plans.map(function (p) {
-        return '<button class="btn alt" data-act="bill-pay" data-plan="' + esc(p) + '">' + th(p === 'max' ? 'billing.pick_max' : 'billing.pick_basic', { price: B.prices[p] }) + '</button>';
+        return '<button class="btn alt" data-act="bill-pay" data-plan="' + esc(p) + '">' + th(p === 'max' ? 'billing.pick_max' : 'billing.pick_basic', { price: planPriceText(B, p) }) + '</button>';
       }).join('') + '</div>');
     } else {
       parts.push('<p class="note">' + th('billing.off') + '</p>');
@@ -1007,17 +1378,21 @@ async function billingCard() {
 function settingsView() {
   var m = S.me, c = m.config;
   var pairs = c.catalog.map(function (p) {
-    return '<label><input type="checkbox" name="pair" value="' + esc(p) + '"' + (m.pairs.indexOf(p) >= 0 ? ' checked' : '') + '> ' + esc(p) + '</label>';
+    var box = function (v, k) {
+      return '<label><input type="checkbox" name="pair" value="' + esc(v) + '"' + (m.pairs.indexOf(v) >= 0 ? ' checked' : '') + '> ' + th(k) + '</label>';
+    };
+    return '<div class="pairrow"><span class="pn">' + esc(p) + '</span>' + box(p, 'pair.futures') +
+      ((c.spot || []).indexOf(p) >= 0 ? box(p + '.SPOT', 'pair.spot') : '<span class="pnone">' + th('pair.nospot') + '</span>') + '</div>';
   }).join('');
   var tfs = c.timeframes.map(function (t) {
     return '<label><input type="checkbox" name="tf" value="' + esc(t) + '"' + (m.tfs.indexOf(t) >= 0 ? ' checked' : '') + '> ' + esc(t) + '</label>';
   }).join('');
   var plan = '<p class="note">' + th('settings.plan', { plan: m.plan.label }) + (m.plan.max_tf ? ' ' + th('settings.plan.max_tf', { tf: m.plan.max_tf }) : '') + '</p>';
-  return '<div class="card"><h2>' + th('settings.watch.title') + '</h2>' + plan + '<p class="note">' + th('settings.watch.pairs', { n: c.max_pairs }) + '</p><div class="checks">' + pairs + '</div>' +
+  return '<div class="card"><h2>' + th('settings.watch.title') + '</h2>' + plan + '<p class="note">' + th('settings.watch.pairs', { n: c.max_pairs }) + tip('pairs_tfs') + '</p><div class="checks">' + pairs + '</div>' +
     '<p class="note">' + th('settings.watch.tfs', { n: c.max_tfs }) + '</p><div class="checks">' + tfs + '</div>' +
     '<div class="btns"><button class="btn" data-act="save-prefs">' + th('settings.save') + '</button></div><div id="msg" role="status"></div></div>' +
-    signalsCard() +
-    '<div class="card"><h2>' + th('settings.account') + '</h2><p class="note">' + esc(m.email) + '</p>' + langRow() +
+    signalsCard() + alertsCard() +
+    '<div class="card"><h2>' + th('settings.account') + '</h2><p class="note">' + esc(m.email) + '</p>' + langRow() + themeRow() + viewRow() +
     '<form data-form="password"><label class="sub" for="oldpw">' + th('settings.pw.current') + '</label><input id="oldpw" type="password" autocomplete="current-password" required>' +
     '<label class="sub" for="newpw">' + th('settings.pw.new') + '</label><input id="newpw" type="password" autocomplete="new-password" required minlength="8">' +
     '<div class="btns"><button class="btn alt" type="submit">' + th('settings.pw.change') + '</button></div></form><hr class="sep">' +
@@ -1044,7 +1419,7 @@ function mkNum(x) { return x == null ? '–' : px(x); }
 function mkTfs() { return (S.me.plan && S.me.plan.market_tfs) || []; }
 function mkSym(sym, tf0) {
   var tf = tf0 || mk().tf || mkTfs()[0] || '';
-  return '<button class="sym" data-act="mk-chart" data-sym="' + esc(sym) + '" data-tf="' + esc(tf) + '">' + esc(sym) + '</button>';
+  return '<button class="sym" data-act="mk-chart" data-sym="' + esc(sym) + '" data-tf="' + esc(tf) + '">' + esc(symLabel(sym)) + '</button>';
 }
 function mkChips(items, cur, act, attr) {
   return '<div class="chips">' + items.map(function (v) {
@@ -1233,9 +1608,10 @@ async function mkAct(name, el) {
 async function renderMain() {
   var el = $('#main');
   if (!el || !S.me) return;
+  if (guideOn()) { setMain(guideView()); return; }
   try {
     if (S.tab === 'now') { drawNow(); }
-    else if (S.tab === 'history') { setMain(await historyView()); }
+    else if (S.tab === 'history') { setMain(tabHead('history') + (await historyView())); }
     else if (S.tab === 'live') { setMain(await liveView()); }
     else if (S.tab === 'futures') { setMain(await futuresView()); }
     else if (S.tab === 'whales') { setMain(await whalesView()); }
@@ -1243,13 +1619,19 @@ async function renderMain() {
     else if (S.tab === 'calendar') { setMain(await calendarView()); }
     else if (S.tab === 'rules') { setMain(await rulesView()); }
     else if (S.tab === 'strategy') { setMain(await strategyView()); }
-    else if (S.tab === 'chart') { setMain(await chartView()); mountChart(); }
+    else if (S.tab === 'chart') { setMain(tabHead('chart') + (await chartView())); mountChart(); }
     else if (S.tab === 'market') { setMain(await marketView()); }
     else if (S.tab === 'backtest') { setMain(await backtestView()); btDraw(); }
     else if (S.tab === 'mock') { setMain(await mockView()); mtPoll(); }
     else if (S.tab === 'request') { setMain(requestView()); }
-    else if (S.tab === 'alerts') { await refreshPushLocal(); await loadEmail(); setMain(alertsView()); }
-    else { setMain((await billingCard()) + settingsView()); }
+    else if (S.tab === 'admin' && S.me.admin) { setMain(await adminView()); }
+    else if (S.tab === 'alerts') { await refreshPushLocal(); await loadEmail(); setMain(tabHead('alerts') + alertsView()); }
+    else {
+      S.al = null;
+      if (S.me.plan && S.me.plan.alerts) { var alr = await api('/api/my-alerts'); S.al = { cat: alr, draft: alr.items.slice() }; }
+      try { S.aff = await api('/api/affiliate'); } catch (_) { S.aff = null; }
+      setMain(tabHead('settings') + (await billingCard()) + settingsView() + affCard());
+    }
   } catch (e) { if (!e.silent) setMain('<p class="err">' + esc(e.message) + '</p>'); }
 }
 
@@ -1260,6 +1642,7 @@ function render() {
   root.innerHTML = shell();
   if (S.latest) { var n = $('#now'); if (n) n.textContent = S.latest.now_label; }
   if (S.me.ack && S.me.ack.needed) { showGate(); return; }       // nothing is loaded until the disclaimer is accepted
+  if (S.me.guide && !S.guideOff) { $('#main').innerHTML = guideView(); return; }
   renderMain();
 }
 
@@ -1295,7 +1678,7 @@ function emailBox() {
       return '<label><input type="checkbox" name="em-kind" value="' + esc(k) + '"' + (e.kinds.indexOf(k) >= 0 ? ' checked' : '') + '>' + th(EM_KIND[k]) + '</label>';
     }).join('') + '</div>' +
     '<h3>' + th('email.only') + '</h3><p class="note">' + th('email.only_help') + '</p><div class="checks">' + e.own_pairs.map(function (p) {
-      return '<label><input type="checkbox" name="em-pair" value="' + esc(p) + '"' + (e.pairs && e.pairs.indexOf(p) >= 0 ? ' checked' : '') + '>' + esc(p) + '</label>';
+      return '<label><input type="checkbox" name="em-pair" value="' + esc(p) + '"' + (e.pairs && e.pairs.indexOf(p) >= 0 ? ' checked' : '') + '>' + esc(symLabel(p)) + '</label>';
     }).join('') + e.own_tfs.map(function (t) {
       return '<label><input type="checkbox" name="em-tf" value="' + esc(t) + '"' + (e.tfs && e.tfs.indexOf(t) >= 0 ? ' checked' : '') + '>' + esc(t) + '</label>';
     }).join('') + '</div>' +
@@ -1328,7 +1711,7 @@ function mt() { if (!S.mock) S.mock = { cat: null, st: null, shared: [], admin: 
 function mtMoney(v) { return v === null || v === undefined ? '–' : Number(v).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
 function mtSigned(v) { return v === null || v === undefined ? '–' : (v > 0 ? '+' : '') + mtMoney(v); }
 function mtPx(v) { return v === null || v === undefined ? '–' : px(v); }
-function mtStat(labelKey, html, cls) { return '<div class="stat"><span>' + th(labelKey) + '</span><b class="' + (cls || '') + '">' + html + '</b></div>'; }
+function mtStat(labelKey, html, cls) { return '<div class="stat"><span>' + thl(labelKey) + '</span><b class="' + (cls || '') + '">' + html + '</b></div>'; }
 function mtSourceOf(f) {
   if (f.kind === 'strategy') {
     var p = {}, mine = f.sparams[f.skey] || {};
@@ -1369,8 +1752,8 @@ function mtRead() {
 }
 function mtDist(key, labelKey, o, modes) {
   var id = 'mt-o-' + key;
-  return '<div class="cols"><div><label class="sub" for="' + id + '_mode">' + th(labelKey) + '</label><select id="' + id + '_mode">' + btOpt(modes, o[key + '_mode'], function (v) { return tx(BT_DIST[v]); }) + '</select></div>' +
-    '<div>' + btNum(id, th('bt.size'), o[key], '') + '</div></div>';
+  return '<div class="cols"><div><label class="sub" for="' + id + '_mode">' + thl(labelKey) + '</label><select id="' + id + '_mode">' + btOpt(modes, o[key + '_mode'], function (v) { return tx(BT_DIST[v]); }) + '</select></div>' +
+    '<div>' + btNum(id, thl('bt.size'), o[key], '') + '</div></div>';
 }
 function mtFormHtml() {
   var m = mt(), e = m.edit, f = e.f, c = m.cat, o = f.o, src = '';
@@ -1395,27 +1778,28 @@ function mtFormHtml() {
     }) + '</select>' : '<p class="note">' + th('bt.no_rules') + '</p>';
   }
   var kinds = ['signal'].concat(c.strategies.length ? ['strategy'] : [], ['rule']);
-  return '<div class="card"><h2>' + th('mock.slot', { n: f.slot }) + '</h2>' +
+  return '<div class="card"><h2>' + th('mock.slot', { n: f.slot }) + tip('slot') + '</h2>' +
     '<label class="sub" for="mt-name">' + th('mock.name') + '</label><input type="text" id="mt-name" maxlength="' + c.name_max + '" autocomplete="off" value="' + esc(f.name) + '">' +
-    '<div class="cols"><div><label class="sub" for="mt-sym">' + th('bt.pair') + '</label><select id="mt-sym">' + btOpt(c.own_pairs, f.symbol, function (v) { return v; }) + '</select></div>' +
+    '<div class="cols"><div><label class="sub" for="mt-sym">' + th('bt.pair') + '</label><select id="mt-sym">' + btOpt(c.own_pairs, f.symbol, symLabel) + '</select></div>' +
     '<div><label class="sub" for="mt-tf">' + th('bt.tf') + '</label><select id="mt-tf">' + btOpt(c.own_tfs, f.tf, function (v) { return v; }) + '</select></div></div>' +
     '<label class="sub" for="mt-kind">' + th('mock.source') + '</label><select id="mt-kind" data-act="mt-redraw">' + btOpt(kinds, f.kind, function (v) { return tx(BT_KIND[v]); }) + '</select>' + src +
     '<hr class="sep"><h3>' + th('mock.money') + '</h3>' +
     (f.isNew ? btNum('mt-balance', th('mock.balance'), f.balance, '(' + c.bounds.balance[0] + ' – ' + c.bounds.balance[1] + ')') : '') +
-    btNum('mt-o-margin', th('mock.margin'), o.margin, '(' + c.bounds.margin[0] + ' – ' + c.bounds.margin[1] + ')') +
-    btNum('mt-o-lev', th('mock.lev'), o.lev, '(' + c.bounds.lev[0] + ' – ' + c.bounds.lev[1] + ')') +
-    btNum('mt-o-fee_pct', th('bt.fee'), o.fee_pct, '(0 – ' + c.bounds.fee_pct[1] + ')') + btNum('mt-o-slip_pct', th('bt.slip'), o.slip_pct, '(0 – ' + c.bounds.slip_pct[1] + ')') +
+    btNum('mt-o-margin', thl('mock.margin'), o.margin, '(' + c.bounds.margin[0] + ' – ' + c.bounds.margin[1] + ')') +
+    (String(f.symbol).slice(-5) === '.SPOT' ? '<p class="note">' + th('mock.spot_note') + '</p>' : '') +
+    btNum('mt-o-lev', thl('mock.lev'), o.lev, '(' + c.bounds.lev[0] + ' – ' + c.bounds.lev[1] + ')') +
+    btNum('mt-o-fee_pct', thl('bt.fee'), o.fee_pct, '(0 – ' + c.bounds.fee_pct[1] + ')') + btNum('mt-o-slip_pct', thl('bt.slip'), o.slip_pct, '(0 – ' + c.bounds.slip_pct[1] + ')') +
     '<hr class="sep"><h3>' + th('bt.trade') + '</h3>' +
     '<label class="sub" for="mt-o-side">' + th('bt.side') + '</label><select id="mt-o-side">' + btOpt(c.sides, o.side, function (v) { return tx(BT_SIDE[v]); }) + '</select>' +
     mtDist('sl', 'bt.stop', o, c.sl_modes) + mtDist('tp', 'bt.target', o, c.tp_modes) + mtDist('trail', 'bt.trail', o, c.tr_modes) +
-    btNum('mt-o-hold', th('mock.hold'), o.hold, '(' + c.bounds.hold[0] + ' – ' + c.bounds.hold[1] + ')') +
+    btNum('mt-o-hold', thl('mock.hold'), o.hold, '(' + c.bounds.hold[0] + ' – ' + c.bounds.hold[1] + ')') +
     '<label class="line"><input type="checkbox" id="mt-o-opposite"' + (o.opposite ? ' checked' : '') + '> ' + th('bt.opposite') + '</label>' +
     '<hr class="sep"><h3>' + th('mock.alerts') + '</h3>' +
     '<label class="line"><input type="checkbox" id="mt-o-alert_open"' + (o.alert_open ? ' checked' : '') + '> ' + th('mock.alert_open') + '</label>' +
     '<label class="line"><input type="checkbox" id="mt-o-alert_close"' + (o.alert_close ? ' checked' : '') + '> ' + th('mock.alert_close') + '</label>' +
     '<hr class="sep"><h3>' + th('mock.sharing') + '</h3>' +
     (f.kind === 'rule' ? '<p class="note">' + th('mock.share_rule') + '</p>' : '') +
-    '<label class="line"><input type="checkbox" id="mt-share" data-act="mt-redraw"' + (f.share && f.kind !== 'rule' ? ' checked' : '') + (f.kind === 'rule' ? ' disabled' : '') + '> ' + th('mock.share') + '</label>' +
+    '<label class="line"><input type="checkbox" id="mt-share" data-act="mt-redraw"' + (f.share && f.kind !== 'rule' ? ' checked' : '') + (f.kind === 'rule' ? ' disabled' : '') + '> ' + thl('mock.share') + '</label>' +
     '<label class="line"><input type="checkbox" id="mt-show"' + (f.show && f.share && f.kind !== 'rule' ? ' checked' : '') + (f.share && f.kind !== 'rule' ? '' : ' disabled') + '> ' + th('mock.show') + '</label>' +
     '<div id="msg" class="err" role="alert"></div>' +
     '<div class="btns"><button class="btn" data-act="mt-save">' + th('mock.save') + '</button><button class="btn alt" data-act="mt-cancel">' + th('mock.cancel') + '</button></div></div>';
@@ -1427,7 +1811,7 @@ function mtTermsHtml() {
 function mtOpenHtml(s) {
   var t = s.open;
   if (!t) return '<p class="note">' + th('mock.none_open') + '</p>';
-  return '<div class="pat"><div class="n">' + th('mock.open') + ': ' + th(t.side > 0 ? 'bt.long' : 'bt.short') + ' ' + esc(t.symbol) + ' ' + esc(t.tf) + ' · ' + esc(t.label) + '</div><div class="stats">' +
+  return '<div class="pat"><div class="n">' + th('mock.open') + ': ' + th(t.side > 0 ? 'bt.long' : 'bt.short') + ' ' + esc(symLabel(t.symbol)) + ' ' + esc(t.tf) + ' · ' + esc(t.label) + '</div><div class="stats">' +
     mtStat('bt.col.entry', esc(mtPx(t.entry))) + mtStat('mock.now', esc(mtPx(t.price))) + mtStat('mock.pnl', esc(mtSigned(t.pnl)) + (t.pnl_pct === undefined || t.pnl_pct === null ? '' : ' (' + esc(Number(t.pnl_pct).toFixed(1)) + '%)'), btCls(t.pnl)) +
     mtStat('bt.stop', esc(mtPx(t.stop))) + mtStat('bt.target', esc(mtPx(t.tp))) + mtStat('bt.trail', esc(mtPx(t.trail))) + mtStat('mock.liq', esc(mtPx(t.liq))) +
     mtStat('mock.margin_lev', esc(mtMoney(t.margin)) + ' × ' + t.lev) + mtStat('bt.col.bars', String(t.bars)) + '</div>' +
@@ -1452,7 +1836,7 @@ function mtSlotHtml(n) {
   if (!s) return '<div class="card"><h2>' + th('mock.slot', { n: n }) + '</h2><p class="note">' + th('mock.empty') + '</p>' + (m.st.accepted ? '<div class="btns"><button class="btn" data-act="mt-new" data-slot="' + n + '">' + th('mock.setup') + '</button></div>' : '') + '</div>';
   var status = !s.active ? th('mock.status.paused') : s.on_list ? th('mock.status.running') : th('mock.status.off_list', { pair: s.symbol, tf: s.tf });
   var asking = m.ask && m.ask.slot === n;
-  return '<div class="card"><h2>' + th('mock.slot', { n: n }) + (s.name ? ': ' + esc(s.name) : '') + '</h2>' +
+  return '<div class="card"><h2>' + th('mock.slot', { n: n }) + (s.name ? ': ' + esc(s.name) : '') + tip('slot') + '</h2>' +
     '<p class="note">' + esc(s.symbol + ' ' + s.tf) + ' · ' + esc(s.source_text) + (s.source.kind === 'strategy' ? ' · ' + th(s.tailored ? 'mock.tailored' : 'mock.fixed') : '') + ' · ' + status +
     (s.share ? ' · ' + th(s.show_results ? 'mock.shared_results' : 'mock.shared_only') : '') + '</p>' +
     '<div class="stats">' + mtStat('mock.balance_now', esc(mtMoney(s.balance)), btCls(s.balance - s.start_balance)) + mtStat('mock.balance_start', esc(mtMoney(s.start_balance))) +
@@ -1524,6 +1908,148 @@ function mtPoll() {
     if (S.tab === 'mock') mtPoll();
   }, 5000);
 }
+
+// ---------------------------------------------------------------- Admin: the numbers of each plan, promotions, people
+var ADM_LABEL = {
+  label: 'admin.f.label', max_pairs: 'admin.f.max_pairs', max_tfs: 'admin.f.max_tfs', min_tf: 'admin.f.min_tf', max_tf: 'admin.f.max_tf',
+  edit_params: 'admin.f.edit_params', alert_slots: 'admin.f.alert_slots', live_alerts: 'admin.f.live_alerts', custom_rules: 'admin.f.custom_rules',
+  market_alerts: 'admin.f.market_alerts', email_alerts: 'admin.f.email_alerts', email_per_day: 'admin.f.email_per_day',
+  strategies: 'admin.f.strategies', chart: 'admin.f.chart', backtest: 'admin.f.backtest', replay: 'admin.f.replay', market: 'admin.f.market',
+  futures: 'admin.f.futures', whales: 'admin.f.whales', news: 'admin.f.news', calendar: 'admin.f.calendar', requests: 'admin.f.requests',
+  alert_extras: 'admin.f.alert_extras', live_range: 'admin.f.live_range', chart_ind_max: 'admin.f.chart_ind_max', chart_layouts: 'admin.f.chart_layouts',
+  chart_drawings: 'admin.f.chart_drawings', backtest_saved: 'admin.f.backtest_saved', watchlist_pairs: 'admin.f.watchlist_pairs',
+  screeners: 'admin.f.screeners', mock_slots: 'admin.f.mock_slots', history_items: 'admin.f.history_items', ads: 'admin.f.ads'
+};
+var ADM_GROUP = { alerts: 'admin.g.alerts', tabs: 'admin.g.tabs', extras: 'admin.g.extras' };
+function adm() { if (!S.adm) S.adm = { v: null, people: null }; return S.adm; }
+async function adminView() {
+  var a = adm();
+  a.v = await api('/api/admin/plans');
+  a.people = await api('/api/admin/people');
+  try { a.aff = await api('/api/admin/affiliate'); } catch (_) { a.aff = null; }
+  try { a.price = await api('/api/admin/pricing'); } catch (_) { a.price = null; }
+  return admHtml();
+}
+function admShow(kind, v) {
+  if (kind === 'bool') return tx(v ? 'admin.on' : 'admin.off');
+  if (v === null || v === undefined || v === '') return tx('admin.nolimit');
+  return String(v);
+}
+function admField(plan, f, p) {
+  var cur = p.now[f.key], base = p.base[f.key], kind = f.kind, chg = p.changed.indexOf(f.key) >= 0;
+  var id = 'adm-' + plan + '-' + f.key, inp = '';
+  if (kind === 'text') inp = '<input type="text" maxlength="24" id="' + id + '" data-plan="' + plan + '" data-key="' + f.key + '" data-kind="text" value="' + esc(cur) + '">';
+  else if (kind === 'count' || kind === 'count_or_none') inp = '<input type="number" min="0" max="1000" step="1" id="' + id + '" data-plan="' + plan + '" data-key="' + f.key + '" data-kind="num" value="' + (cur === null || cur === undefined ? '' : esc(cur)) + '"' + (kind === 'count' ? '' : ' placeholder="' + esc(tx('admin.nolimit')) + '"') + '>';
+  else if (kind === 'bool') inp = '<select id="' + id + '" data-plan="' + plan + '" data-key="' + f.key + '" data-kind="bool"><option value="1"' + (cur ? ' selected' : '') + '>' + th('admin.on') + '</option><option value="0"' + (cur ? '' : ' selected') + '>' + th('admin.off') + '</option></select>';
+  else if (kind === 'tf') inp = '<select id="' + id + '" data-plan="' + plan + '" data-key="' + f.key + '" data-kind="tf"><option value="">' + th('admin.any') + '</option>' + adm().v.timeframes.map(function (t) { return '<option value="' + t + '"' + (cur === t ? ' selected' : '') + '>' + t + '</option>'; }).join('') + '</select>';
+  return '<div class="adm-f' + (chg ? ' chg' : '') + '"><label for="' + id + '">' + th(ADM_LABEL[f.key]) + (chg ? ' <span class="adm-mark">' + th('admin.changed') + '</span>' : '') + '</label>' + inp +
+    '<span class="note">' + th('admin.start_is', { v: admShow(kind, base) }) + '</span></div>';
+}
+function admStrat(plan, p, v) {
+  var cur = p.now.strategy_keys, base = p.base.strategy_keys, chg = p.changed.indexOf('strategy_keys') >= 0;
+  var box = function (s) {
+    var on = cur === null || cur === undefined || cur.indexOf(s.key) >= 0;
+    return '<label class="adm-chk"><input type="checkbox" data-plan="' + plan + '" data-key="strategy_keys" data-kind="skey" data-skey="' + s.key + '"' + (on ? ' checked' : '') + '> ' + esc(s.name) + '</label>';
+  };
+  var group = function (g, label) { return '<h4>' + th(label) + '</h4><div class="adm-chks">' + v.strategies.filter(function (s) { return s.group === g; }).map(box).join('') + '</div>'; };
+  return '<details class="adm-strat"><summary>' + th('admin.f.strategy_keys') + (chg ? ' <span class="adm-mark">' + th('admin.changed') + '</span>' : '') + ' · ' +
+    th('admin.strat.count', { n: cur === null || cur === undefined ? v.strategies.length : cur.length, m: v.strategies.length }) + '</summary><p class="note">' + th('admin.strat.note') + '</p>' +
+    '<div class="btns"><button class="btn alt" data-act="adm-strat-all" data-plan="' + plan + '">' + th('admin.strat.all_on') + '</button> <button class="btn alt" data-act="adm-strat-none" data-plan="' + plan + '">' + th('admin.strat.all_off') + '</button></div>' +
+    group('single', 'admin.strat.single') + group('mix', 'admin.strat.mix') + '<span class="note">' + th('admin.start_is', { v: base === null || base === undefined ? tx('admin.strat.all') : base.length }) + '</span></details>';
+}
+function admHtml() {
+  var v = adm().v, h = '<div class="card"><h2>' + th('admin.title') + '</h2><p class="note">' + th('admin.intro') + '</p></div>';
+  // promotions
+  var opts = function (sel) { return v.order.map(function (n) { return '<option value="' + n + '"' + (n === sel ? ' selected' : '') + '>' + esc(v.plans[n].now.label) + '</option>'; }).join(''); };
+  h += '<div class="card"><h2>' + th('admin.promo_title') + '</h2><p class="note">' + th('admin.promo_note') + '</p>';
+  if (v.promos.length) {
+    h += '<div class="tablewrap"><table class="mk"><tr><th>' + th('admin.promo_plan') + '</th><th>' + th('admin.promo_gets') + '</th><th>' + th('admin.promo_from') + '</th><th>' + th('admin.promo_to') + '</th><th>' + th('admin.promo_state') + '</th><th></th></tr>' +
+      v.promos.map(function (p) {
+        var st = p.running ? 'admin.promo_running' : (p.end < v.today ? 'admin.promo_ended' : 'admin.promo_waiting');
+        return '<tr><td>' + esc(v.plans[p.target].now.label) + '</td><td>' + esc(v.plans[p.gets].now.label) + '</td><td>' + esc(p.start) + '</td><td>' + esc(p.end) + '</td><td>' + th(st) + (p.note ? ' · ' + esc(p.note) : '') + '</td>' +
+          '<td><button class="btn alt" data-act="adm-promo-del" data-id="' + p.id + '">' + th('admin.delete') + '</button></td></tr>';
+      }).join('') + '</table></div>';
+  } else h += '<p class="note">' + th('admin.promo_none') + '</p>';
+  h += '<div class="adm-promo"><label>' + th('admin.promo_plan') + ' <select id="adm-pt">' + opts('basic') + '</select></label> ' +
+    '<label>' + th('admin.promo_gets') + ' <select id="adm-pg">' + opts('max') + '</select></label> ' +
+    '<label>' + th('admin.promo_from') + ' <input type="date" id="adm-ps" value="' + esc(v.today) + '"></label> ' +
+    '<label>' + th('admin.promo_to') + ' <input type="date" id="adm-pe"></label> ' +
+    '<label>' + th('admin.promo_label') + ' <input type="text" maxlength="80" id="adm-pn"></label> ' +
+    '<button class="btn" data-act="adm-promo-add">' + th('admin.promo_add') + '</button></div><p class="note" id="adm-pmsg"></p></div>';
+  // each plan
+  v.order.forEach(function (n) {
+    var p = v.plans[n];
+    h += '<details class="card adm-plan"' + (adm().open === n ? ' open' : '') + '><summary>' + esc(p.now.label) + (p.promo ? ' <span class="adm-mark">' + th('admin.promo_running') + '</span>' : '') + '</summary>';
+    ['alerts', 'tabs', 'extras'].forEach(function (g) {
+      h += '<h3>' + th(ADM_GROUP[g]) + '</h3><div class="adm-grid">' + v.fields.filter(function (f) { return f.group === g && f.kind !== 'keys'; }).map(function (f) { return admField(n, f, p); }).join('') + '</div>' + (g === 'tabs' ? admStrat(n, p, v) : '');
+    });
+    h += '<div class="btns"><button class="btn" data-act="adm-save" data-plan="' + n + '">' + th('admin.save') + '</button> ' +
+      '<button class="btn alt" data-act="adm-reset" data-plan="' + n + '">' + th('admin.reset') + '</button></div><p class="note" data-admmsg="' + n + '"></p></details>';
+  });
+  // people
+  var pe = adm().people;
+  h += '<div class="card"><h2>' + th('admin.people_title') + '</h2><p class="note">' + th('admin.people_note') + '</p><div class="tablewrap"><table class="mk"><tr><th>' + th('admin.person') + '</th><th>' + th('admin.promo_plan') + '</th><th></th></tr>' +
+    pe.people.map(function (u) {
+      return '<tr><td>' + esc(u.email) + '</td><td><select id="adm-up-' + u.id + '">' + pe.plans.map(function (n) { return '<option value="' + n + '"' + (n === u.plan ? ' selected' : '') + '>' + esc(pe.labels[n]) + '</option>'; }).join('') + '</select></td>' +
+        '<td><button class="btn alt" data-act="adm-person" data-uid="' + u.id + '">' + th('admin.set') + '</button></td></tr>';
+    }).join('') + '</table></div></div>';
+  h += admPriceHtml();
+  h += admAffHtml();
+  // log
+  h += '<div class="card"><h2>' + th('admin.log_title') + '</h2>' + (v.log.length ? '<ul class="adm-log">' + v.log.map(function (l) {
+    return '<li>' + esc(new Date(l.t * 1000).toLocaleString()) + ' · ' + esc(l.who) + ' · ' + esc(l.what) + '</li>';
+  }).join('') + '</ul>' : '<p class="note">' + th('admin.log_none') + '</p>') + '</div>';
+  return h;
+}
+function admRead(plan) {
+  var out = {};
+  document.querySelectorAll('[data-plan="' + plan + '"][data-key]').forEach(function (el) {
+    var k = el.dataset.key, kind = el.dataset.kind;
+    if (kind === 'text') out[k] = el.value;
+    else if (kind === 'num') out[k] = el.value === '' ? null : el.value;
+    else if (kind === 'bool') out[k] = el.value === '1';
+    else if (kind === 'tf') out[k] = el.value === '' ? null : el.value;
+  });
+  var boxes = document.querySelectorAll('[data-plan="' + plan + '"][data-kind="skey"]');
+  if (boxes.length) {
+    var ticked = [];
+    boxes.forEach(function (b) { if (b.checked) ticked.push(b.dataset.skey); });
+    out.strategy_keys = ticked.length === boxes.length ? null : ticked;
+  }
+  return out;
+}
+async function admAct(name, el) {
+  if (name.indexOf('adm-aff-') === 0) { await admAffAct(name, el); return; }
+  if (name.indexOf('adm-price-') === 0) { await admPriceAct(name, el); return; }
+  var a = adm(), msg = null;
+  try {
+    if (name === 'adm-save') {
+      msg = document.querySelector('[data-admmsg="' + el.dataset.plan + '"]'); a.open = el.dataset.plan;
+      a.v = await api('/api/admin/plans/set', { body: { plan: el.dataset.plan, values: admRead(el.dataset.plan) } });
+      setMain(admHtml()); say(tx('admin.saved'), true);
+    } else if (name === 'adm-strat-all' || name === 'adm-strat-none') {
+      document.querySelectorAll('[data-plan="' + el.dataset.plan + '"][data-kind="skey"]').forEach(function (b) { b.checked = name === 'adm-strat-all'; });
+      return;
+    } else if (name === 'adm-reset') {
+      msg = document.querySelector('[data-admmsg="' + el.dataset.plan + '"]');
+      if (!window.confirm(tx('admin.reset_confirm'))) return;
+      a.open = el.dataset.plan;
+      a.v = await api('/api/admin/plans/reset', { body: { plan: el.dataset.plan } });
+      setMain(admHtml()); say(tx('admin.reset_done'), true);
+    } else if (name === 'adm-promo-add') {
+      msg = $('#adm-pmsg');
+      a.v = await api('/api/admin/promo', { body: { target: $('#adm-pt').value, gets: $('#adm-pg').value, start: $('#adm-ps').value, end: $('#adm-pe').value, note: $('#adm-pn').value } });
+      setMain(admHtml()); say(tx('admin.saved'), true);
+    } else if (name === 'adm-promo-del') {
+      a.v = await api('/api/admin/promo/delete', { body: { id: Number(el.dataset.id) } });
+      setMain(admHtml()); say(tx('admin.deleted'), true);
+    } else if (name === 'adm-person') {
+      await api('/api/admin/person-plan', { body: { user_id: Number(el.dataset.uid), plan: $('#adm-up-' + el.dataset.uid).value } });
+      a.people = await api('/api/admin/people'); a.v = await api('/api/admin/plans'); setMain(admHtml()); say(tx('admin.saved'), true);
+    }
+  } catch (e) { if (msg) msg.textContent = e.message; else say(e.message); }
+}
+
 async function mockView() {
   var m = mt();
   m.cat = await api('/api/mock/catalog');
@@ -1648,8 +2174,8 @@ function btNum(id, label, val, hint) {
 }
 function btDist(key, labelKey, f, cat, modes) {
   var o = f.o, id = 'bt-o-' + key;
-  return '<div class="cols"><div><label class="sub" for="' + id + '_mode">' + th(labelKey) + '</label><select id="' + id + '_mode">' + btOpt(modes, o[key + '_mode'], function (v) { return tx(BT_DIST[v]); }) + '</select></div>' +
-    '<div>' + btNum(id, th('bt.size'), o[key], '') + '</div></div>';
+  return '<div class="cols"><div><label class="sub" for="' + id + '_mode">' + thl(labelKey) + '</label><select id="' + id + '_mode">' + btOpt(modes, o[key + '_mode'], function (v) { return tx(BT_DIST[v]); }) + '</select></div>' +
+    '<div>' + btNum(id, thl('bt.size'), o[key], '') + '</div></div>';
 }
 function btFormHtml() {
   var b = bt(), f = b.f, c = b.cat, o = f.o, src = '';
@@ -1676,23 +2202,23 @@ function btFormHtml() {
   var kinds = ['signal'].concat(c.strategies.length ? ['strategy'] : [], ['rule']);
   var splits = c.splits.map(function (v) { return v; });
   return '<div class="card"><h2>' + th('bt.title') + '</h2><p class="note">' + th('bt.help') + '</p>' +
-    '<div class="cols"><div><label class="sub" for="bt-sym">' + th('bt.pair') + '</label><select id="bt-sym">' + btOpt(c.pairs, f.symbol, function (v) { return v; }) + '</select></div>' +
+    '<div class="cols"><div><label class="sub" for="bt-sym">' + th('bt.pair') + '</label><select id="bt-sym">' + btOpt(c.pairs, f.symbol, symLabel) + '</select></div>' +
     '<div><label class="sub" for="bt-tf">' + th('bt.tf') + '</label><select id="bt-tf">' + btOpt(c.tfs, f.tf, function (v) { return v; }) + '</select></div></div>' +
     '<label class="sub" for="bt-kind">' + th('bt.test') + '</label><select id="bt-kind" data-act="bt-redraw">' + btOpt(kinds, f.kind, function (v) { return tx(BT_KIND[v]); }) + '</select>' + src +
     '<hr class="sep"><h3>' + th('bt.trade') + '</h3>' +
     '<label class="sub" for="bt-o-side">' + th('bt.side') + '</label><select id="bt-o-side">' + btOpt(c.sides, o.side, function (v) { return tx(BT_SIDE[v]); }) + '</select>' +
-    btNum('bt-o-hold', th('bt.hold'), o.hold, '(' + c.bounds.hold[0] + ' – ' + c.bounds.hold[1] + ')') +
+    btNum('bt-o-hold', thl('bt.hold'), o.hold, '(' + c.bounds.hold[0] + ' – ' + c.bounds.hold[1] + ')') +
     btDist('sl', 'bt.stop', f, c, c.sl_modes) + btDist('tp', 'bt.target', f, c, c.tp_modes) + btDist('trail', 'bt.trail', f, c, c.tr_modes) +
     '<label class="line"><input type="checkbox" id="bt-o-opposite"' + (o.opposite ? ' checked' : '') + '> ' + th('bt.opposite') + '</label>' +
     '<hr class="sep"><h3>' + th('bt.money') + '</h3>' +
     '<label class="sub" for="bt-o-mode">' + th('bt.mode') + '</label><select id="bt-o-mode">' + btOpt(c.modes, o.mode, function (v) { return tx(BT_MODE[v]); }) + '</select>' +
     btNum('bt-o-size_pct', th('bt.size_pct'), o.size_pct, '(' + c.bounds.size_pct[0] + ' – ' + c.bounds.size_pct[1] + ')') +
-    '<label class="line"><input type="checkbox" id="bt-o-compound"' + (o.compound ? ' checked' : '') + '> ' + th('bt.compound') + '</label>' +
-    btNum('bt-o-fee_pct', th('bt.fee'), o.fee_pct, '(0 – ' + c.bounds.fee_pct[1] + ')') + btNum('bt-o-slip_pct', th('bt.slip'), o.slip_pct, '(0 – ' + c.bounds.slip_pct[1] + ')') +
+    '<label class="line"><input type="checkbox" id="bt-o-compound"' + (o.compound ? ' checked' : '') + '> ' + thl('bt.compound') + '</label>' +
+    btNum('bt-o-fee_pct', thl('bt.fee'), o.fee_pct, '(0 – ' + c.bounds.fee_pct[1] + ')') + btNum('bt-o-slip_pct', thl('bt.slip'), o.slip_pct, '(0 – ' + c.bounds.slip_pct[1] + ')') +
     '<hr class="sep"><h3>' + th('bt.range') + '</h3>' +
     '<div class="cols"><div><label class="sub" for="bt-from">' + th('bt.from') + '</label><input type="date" id="bt-from" value="' + esc(f.from) + '"></div>' +
     '<div><label class="sub" for="bt-to">' + th('bt.to') + '</label><input type="date" id="bt-to" value="' + esc(f.to) + '"></div></div>' +
-    '<label class="sub" for="bt-o-split_pct">' + th('bt.split') + '</label><select id="bt-o-split_pct">' + btOpt(splits, o.split_pct, function (v) { return v ? tx('bt.split_at', { n: v }) : tx('bt.split_off'); }) + '</select>' +
+    '<label class="sub" for="bt-o-split_pct">' + thl('bt.split') + '</label><select id="bt-o-split_pct">' + btOpt(splits, o.split_pct, function (v) { return v ? tx('bt.split_at', { n: v }) : tx('bt.split_off'); }) + '</select>' +
     '<label class="line"><input type="checkbox" id="bt-o-sweep"' + (o.sweep ? ' checked' : '') + '> ' + th('bt.sweep') + '</label>' +
     '<div id="msg" class="err" role="alert"></div>' +
     '<div class="btns"><button class="btn" data-act="bt-run"' + (b.busy ? ' disabled' : '') + '>' + th('bt.run') + '</button></div>' +
@@ -1702,7 +2228,7 @@ function btSavedHtml() {
   var b = bt(), c = b.cat;
   if (c.max_saved <= 0) return '';
   var list = c.saved.length ? c.saved.map(function (s) {
-    return '<div class="pat"><div><span class="n">' + esc(s.name) + '</span> ' + esc(s.setup.symbol) + ' ' + esc(s.setup.tf) + '</div>' +
+    return '<div class="pat"><div><span class="n">' + esc(s.name) + '</span> ' + esc(symLabel(s.setup.symbol)) + ' ' + esc(s.setup.tf) + '</div>' +
       '<div class="btns"><button class="btn alt" data-act="bt-load" data-id="' + esc(s.id) + '">' + th('bt.load') + '</button><button class="btn alt" data-act="bt-del" data-id="' + esc(s.id) + '">' + th('rules.delete') + '</button></div></div>';
   }).join('') : '<p class="note">' + th('bt.no_saved') + '</p>';
   var add = c.saved.length >= c.max_saved ? '<p class="note">' + th('bt.saved_full', { n: c.max_saved }) + '</p>' :
@@ -1711,7 +2237,7 @@ function btSavedHtml() {
 }
 function btTable(rows, labeler) {
   if (!rows || !rows.length) return '<p class="note">' + th('bt.none') + '</p>';
-  return '<div class="tablewrap"><table class="mk"><tr><th></th><th class="r">' + th('bt.s.trades') + '</th><th class="r">' + th('bt.s.win_rate') + '</th><th class="r">' + th('bt.s.avg') + '</th><th class="r">' + th('bt.col.sum') + '</th><th class="r">' + th('bt.s.pf') + '</th></tr>' +
+  return '<div class="tablewrap"><table class="mk"><tr><th></th><th class="r">' + th('bt.s.trades') + '</th><th class="r">' + thl('bt.s.win_rate') + '</th><th class="r">' + th('bt.s.avg') + '</th><th class="r">' + th('bt.col.sum') + '</th><th class="r">' + thl('bt.s.pf') + '</th></tr>' +
     rows.map(function (r) {
       return '<tr><td>' + esc(labeler(r.key)) + '</td><td class="r">' + r.trades + '</td><td class="r">' + btFmt(r.win_rate, 1) + '</td><td class="r ' + btCls(r.avg_pct) + '">' + btFmt(r.avg_pct, 2) + '</td><td class="r ' + btCls(r.sum_pct) + '">' + btFmt(r.sum_pct, 2) + '</td><td class="r">' + btFmt(r.profit_factor, 2) + '</td></tr>';
     }).join('') + '</table></div>';
@@ -1721,7 +2247,7 @@ function btStatsHtml(s) {
     var v = s[d[1]], txt = btFmt(v, d[2]);
     if (v !== null && v !== undefined && ['win_rate', 'avg_pct', 'return_pct', 'buy_hold_pct', 'max_dd_pct', 'best_pct', 'worst_pct', 'avg_win_pct', 'avg_loss_pct', 'exposure_pct'].indexOf(d[1]) >= 0) txt += '%';
     var cls = ['avg_pct', 'return_pct', 'buy_hold_pct', 'best_pct', 'worst_pct', 'avg_win_pct', 'avg_loss_pct', 'expectancy_r'].indexOf(d[1]) >= 0 ? btCls(v) : '';
-    return '<div class="stat"><span>' + th(d[0]) + '</span><b class="' + cls + '">' + esc(txt) + '</b></div>';
+    return '<div class="stat"><span>' + thl(d[0]) + '</span><b class="' + cls + '">' + esc(txt) + '</b></div>';
   }).join('') + '</div>';
 }
 function btMiniHtml(titleKey, s) {
@@ -1738,7 +2264,7 @@ function btResultHtml(r) {
     '<div class="btns"><a class="btn alt" href="/api/backtest/csv?id=' + encodeURIComponent(b.jid) + '" download>' + th('bt.csv') + '</a></div></div>';
   if (r.split) html += '<div class="card"><h2>' + th('bt.split_title') + '</h2><p class="note">' + th('bt.split_help') + '</p>' + btMiniHtml(th('bt.in_sample'), r.split['in']) + btMiniHtml(th('bt.out_sample'), r.split.out) + '</div>';
   if (r.sweep) {
-    html += '<div class="card"><h2>' + th('bt.sweep_title') + '</h2><div class="tablewrap"><table class="mk"><tr><th>' + th('bt.hold') + '</th><th class="r">' + th('bt.s.trades') + '</th><th class="r">' + th('bt.s.win_rate') + '</th><th class="r">' + th('bt.s.avg') + '</th><th class="r">' + th('bt.s.return') + '</th><th class="r">' + th('bt.s.pf') + '</th><th class="r">' + th('bt.s.max_dd') + '</th></tr>' +
+    html += '<div class="card"><h2>' + th('bt.sweep_title') + '</h2><div class="tablewrap"><table class="mk"><tr><th>' + thl('bt.hold') + '</th><th class="r">' + th('bt.s.trades') + '</th><th class="r">' + thl('bt.s.win_rate') + '</th><th class="r">' + th('bt.s.avg') + '</th><th class="r">' + th('bt.s.return') + '</th><th class="r">' + thl('bt.s.pf') + '</th><th class="r">' + thl('bt.s.max_dd') + '</th></tr>' +
       r.sweep.map(function (w) {
         return '<tr><td>' + w.hold + '</td><td class="r">' + w.trades + '</td><td class="r">' + btFmt(w.win_rate, 1) + '</td><td class="r ' + btCls(w.avg_pct) + '">' + btFmt(w.avg_pct, 2) + '</td><td class="r ' + btCls(w.return_pct) + '">' + btFmt(w.return_pct, 2) + '</td><td class="r">' + btFmt(w.profit_factor, 2) + '</td><td class="r">' + btFmt(w.max_dd_pct, 1) + '</td></tr>';
       }).join('') + '</table></div></div>';
@@ -1871,6 +2397,7 @@ async function loadLatest() {
   if (!S.me || (S.me.ack && S.me.ack.needed)) return;
   try {
     S.latest = await api('/api/latest');
+    await loadEdu();
     var n = $('#now'); if (n) n.textContent = S.latest.now_label;
     if (S.tab === 'now') { drawNow(); }
   } catch (_) { /* try again at the next refresh */ }
@@ -1899,7 +2426,32 @@ async function savePrefs(extra) {
 async function act(name, el) {
   try {
     if (name === 'mode') { S.authMode = el.dataset.mode; render(); }
-    else if (name === 'tab') { S.tab = el.dataset.tab; S.page = null; render(); if (S.tab === 'now') loadLatest(); }
+    else if (name === 'notice-x') { await api('/api/notices/dismiss', { body: { id: Number(el.dataset.id) } }); S.me.notices = (S.me.notices || []).filter(function (n) { return n.id !== Number(el.dataset.id); }); var nb = $('#notices'); if (nb) nb.innerHTML = noticesHtml(); }
+    else if (name === 'aff-join' || name === 'aff-leave-yes') {
+      S.aff = await api(name === 'aff-join' ? '/api/affiliate/join' : '/api/affiliate/leave', { body: {} }); S.affLeave = false;
+      if (name === 'aff-leave-yes') { await loadMe(); render(); } else { renderMain(); }
+    }
+    else if (name === 'aff-leave') { S.affLeave = true; renderMain(); }
+    else if (name === 'aff-leave-no') { S.affLeave = false; renderMain(); }
+    else if (name === 'aff-copy') { var li = $('#aff-link'); if (li) { li.select(); try { await navigator.clipboard.writeText(li.value); say(tx('aff.copied'), true); } catch (_) { document.execCommand && document.execCommand('copy'); } } }
+    else if (name === 'guide-next') { S.guide.step += 1; render(); }
+    else if (name === 'guide-back') { S.guide.step = Math.max(0, S.guide.step - 1); render(); }
+    else if (name === 'guide-market') { S.guide.market = el.dataset.v; if (S.guide.market === 'spot' && (S.me.config.spot || []).indexOf(S.guide.coin) < 0) S.guide.coin = 'BTCUSDT'; S.guide.step = 2; render(); }
+    else if (name === 'guide-tf') { S.guide.tf = el.dataset.v; S.guide.step = 4; render(); }
+    else if (name === 'guide-kind') { S.guide.kind = el.dataset.v; S.guide.step = 5; render(); }
+    else if (name === 'guide-skip') { await api('/api/guide', { body: { skip: true } }); S.guideOff = true; S.me.guide = false; render(); }
+    else if (name === 'guide-done') {
+      var gg = S.guide;
+      await api('/api/guide', { body: { coin: gg.coin, market: gg.market, tf: gg.tf, kind: gg.kind } });
+      setView('simple'); S.guide = null; S.tab = 'now'; await loadMe(); await loadLatest(); render();
+    }
+    else if (name === 'view-full') { setView('full'); render(); }
+    else if (name === 'tab') { S.guideOff = true; S.tab = el.dataset.tab; S.page = null; S.eduView = null; render(); if (S.tab === 'now') loadLatest(); }
+    else if (name.indexOf('adm-') === 0) { await admAct(name, el); }
+    else if (name.indexOf('al-') === 0) { await alAct(name, el); }
+    else if (name === 'edu-past') { var ej = await api('/api/edu?archive=1'); S.eduPast = ej.past; S.eduView = 'past'; drawNow(); window.scrollTo(0, 0); }
+    else if (name === 'edu-go') { var sl = $('#eduslider'); if (sl) sl.scrollTo({ left: Number(el.dataset.i) * sl.clientWidth, behavior: 'smooth' }); }
+    else if (name === 'edu-back') { S.eduView = null; drawNow(); window.scrollTo(0, 0); }
     else if (name === 'pair') { S.pair = el.dataset.pair; S.page = null; if (S.chart) S.chart.sym = null; render(); }
     else if (name.indexOf('mk-') === 0) { await mkAct(name, el); }
     else if (name.indexOf('bt-') === 0) { await btAct(name, el); }
@@ -2012,7 +2564,7 @@ async function act(name, el) {
     }
     else if (name === 'ack') { await accept(); }
     else if (name === 'watch') { await watchAd(el.dataset.sym, el.dataset.tf, el.dataset.ct); }
-    else if (name === 'logout') { await api('/api/logout', { body: {} }); S.me = null; S.latest = null; S.page = null; S.authMode = 'login'; hideGate(); await setupLang(); render(); }
+    else if (name === 'logout') { await api('/api/logout', { body: {} }); S.me = null; S.latest = null; S.edu = null; S.eduIdx = 0; S.eduView = null; S.page = null; S.authMode = 'login'; hideGate(); await setupLang(); render(); }
     else if (name === 'install') { S.installEvt.prompt(); await S.installEvt.userChoice; S.installEvt = null; renderMain(); }
     else if (name === 'push-on') { await enablePush(); renderMain(); }
     else if (name === 'push-off') { await disablePush(); renderMain(); }
@@ -2053,10 +2605,15 @@ async function act(name, el) {
 }
 
 document.addEventListener('click', function (e) {
+  var tp = e.target.closest('.tip');
+  if (tp) { e.preventDefault(); tipToggle(tp); return; }
+  if (!e.target.closest('#tipbox')) tipClose();
   var t = e.target.closest('[data-act]');
   if (!t || t.tagName === 'INPUT' || t.tagName === 'SELECT') return;
   act(t.dataset.act, t);
 });
+document.addEventListener('keydown', function (e) { if (e.key === 'Escape') tipClose(); });
+window.addEventListener('resize', tipClose);
 document.addEventListener('input', function (e) { if (e.target && e.target.id === 'draw-text' && S.chart) S.chart.dtext = e.target.value; });
 document.addEventListener('change', async function (e) {
   var t = e.target;
@@ -2080,6 +2637,13 @@ document.addEventListener('change', async function (e) {
     try { await mtAct('mt-redraw', t); } catch (err) { if (!err.silent) say(err.message); }
   } else if (t.tagName === 'SELECT' && t.dataset.act === 'mk-akind') {
     mk().akind = t.value; renderMain();
+  } else if (t.tagName === 'SELECT' && t.dataset.act === 'guide-coin') {
+    S.guide.coin = t.value;
+  } else if (t.tagName === 'SELECT' && t.dataset.act === 'view') {
+    setView(t.value); render();
+  } else if (t.tagName === 'SELECT' && t.dataset.act === 'theme') {
+    try { localStorage.setItem('ta_theme', t.value); } catch (_) { /* no storage */ }
+    applyTheme(t.value); render();
   } else if (t.tagName === 'SELECT' && t.dataset.act === 'lang') {
     try {
       await savePrefs({ lang: t.value });
@@ -2096,7 +2660,8 @@ document.addEventListener('submit', async function (e) {
       await api('/api/login', { body: { email: $('#email').value, password: $('#pw').value } });
       await afterAuth();
     } else if (kind === 'signup') {
-      await api('/api/signup', { body: { email: $('#email').value, password: $('#pw').value, accept: $('#accept').checked } });
+      await api('/api/signup', { body: { email: $('#email').value, password: $('#pw').value, accept: $('#accept').checked, ref: $('#ref').value } });
+      S.ref = ''; try { sessionStorage.removeItem('ta_ref'); } catch (_) { /* ok */ }
       S.tab = 'now';
       await afterAuth();
     } else if (kind === 'live') {
@@ -2148,6 +2713,12 @@ window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault()
 document.addEventListener('visibilitychange', function () { if (!document.hidden) checkAck(); });
 
 async function start() {
+  try {                                           // a link or QR code from a friend: /?ref=TA-XXXXXX fills the sign-up box
+    var rp = new URLSearchParams(location.search).get('ref');
+    if (rp) { sessionStorage.setItem('ta_ref', rp.slice(0, 20)); history.replaceState(null, '', '/'); }
+    S.ref = sessionStorage.getItem('ta_ref') || '';
+    if (S.ref) S.authMode = 'signup';
+  } catch (_) { /* no storage: the person types the ID */ }
   S.open = parseLink(location.href);
   if (S.open) { try { history.replaceState(null, '', '/'); } catch (_) { /* ok */ } }
   var pub = { logged_in: true };

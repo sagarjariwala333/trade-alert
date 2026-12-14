@@ -11,6 +11,8 @@ LOCKED_KEYS = ("symbol", "tf", "close_t", "close_label", "next_close_label")
 def entitled(u, a):
     """The patterns of analysis `a` this person is allowed to see (all of them on a plan without a signal list)."""
     pats = a.get("patterns") or []
+    if users.alert_slots(plans.of(u)) is not None:
+        return _by_alerts(u, a, pats)
     starts = users.signal_starts(u)
     if starts is None:
         return pats
@@ -21,6 +23,28 @@ def entitled(u, a):
         if s in starts and ct >= starts[s]:
             out.append(p)
     return out
+
+
+def _by_alerts(u, a, pats):
+    """On a plan with an alert limit: a pattern is the person's only if one of their alerts is for this timeframe and names its signal
+    type or the pattern itself, and the candle closed after the alert was made."""
+    mine = [x for x in users.alerts_of(u) if x["tf"] == a.get("tf")]
+    if not mine:
+        return []
+    ct = a.get("close_t", 0)
+    out = []
+    for p in pats:
+        fam, can = plans.signal_of(p), writeups.canonical(p.get("name"))
+        for x in mine:
+            if ct >= x["since_ms"] and (x["name"] == fam if x["kind"] == "family" else x["name"] == can):
+                out.append(p)
+                break
+    return out
+
+
+def restricted(u):
+    """Does this person see only some signals? (an alert limit, or the older signal list)"""
+    return users.alert_slots(plans.of(u)) is not None or users.signal_starts(u) is not None
 
 
 def locked(a, count=0):
@@ -63,7 +87,7 @@ def history(u, rows, revealed):
 
 def alert_payload(u, payload):
     """The payload to tell this person about, or None if none of its patterns is theirs."""
-    if users.signal_starts(u) is None:
+    if not restricted(u):
         return payload
     pats = entitled(u, payload)
     if not pats:

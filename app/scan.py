@@ -1,10 +1,10 @@
 """Run every detector on a candle, apply the "count once" rule, and measure outcomes."""
-from . import combos, config
+from . import config
 from .patterns import load_all
 
 
 def base_raw(ctx, i):
-    """The detections of the detectors on candle i (no combos), worked out once per candle."""
+    """The detections of the detectors on candle i, worked out once per candle."""
     cache = ctx.cache.setdefault("raw_base", {})
     r = cache.get(i)
     if r is None:
@@ -28,11 +28,8 @@ def signals_at(ctx, i, k):
 
 
 def detect_raw(ctx, i):
-    """All detections on candle i: list of dict(family, scale, name, bias, detail, target). Combos come last."""
-    out = [dict(d) for d in base_raw(ctx, i)]
-    for name, bias, detail in combos.at(lambda k: signals_at(ctx, i, k)):
-        out.append({"family": combos.FAMILY, "scale": "chart", "name": name, "bias": bias, "detail": detail, "target": None})
-    return out
+    """All detections on candle i: list of dict(family, scale, name, bias, detail, target)."""
+    return [dict(d) for d in base_raw(ctx, i)]
 
 
 def scan_range(ctx, start, end):

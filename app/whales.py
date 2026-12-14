@@ -10,7 +10,6 @@ Events go into a short feed in memory. Each person who switched whales on, and f
 least their chosen size (kinds without a dollar size, like `top`, are always told). Every person is told at most
 WHALE_MAX_PER_HOUR times an hour; the feed still shows the rest.
 """
-import hashlib
 import json
 import math
 import re

@@ -5,7 +5,6 @@ Spring / Upthrust : candle pokes out of the range (at most 1.5 ATR) and closes b
 Sign of Strength / Weakness : candle closes outside the range, body at least 1 ATR, volume at least 1.5 x its 20 candle average.
 Accumulation / Distribution Complete : a Sign of Strength (Weakness) within 30 candles after a Spring (Upthrust).
 """
-import numpy as np
 
 from . import detector
 

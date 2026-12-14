@@ -3,17 +3,10 @@
 SHOW ONLY. This service never places orders and holds no exchange keys.
 """
 import os
-from pathlib import Path
-try:
-    from dotenv import load_dotenv
-    # Load .env from project root if it exists
-    load_dotenv(Path(__file__).resolve().parent.parent / ".env")
-except ImportError:
-    pass
 
 # ---- approved by AskMe -------------------------------------------------
 DEFAULT_TIMEFRAMES = ["1h", "4h", "12h", "1d"]      # a new account starts with these; each person can change them
-DEFAULT_PAIRS = ["BTCUSDT"]
+DEFAULT_PAIRS = ["BTCUSDT", "XAUUSDT"]       # a new account starts with BTC and gold (each person can change this, also on the Free plan)
 
 LOOKBACK_CANDLES = 20          # candlestick patterns (trend before them)
 LOOKBACK_CHART = 100           # normal chart patterns
@@ -42,13 +35,6 @@ DATA_DIR = os.environ.get("DATA_DIR", os.path.join(os.path.dirname(os.path.dirna
 DB_PATH = os.path.join(DATA_DIR, "pattern_bot.db")
 DATABASE_URL = os.environ.get("DATABASE_URL", "")        # empty = SQLite file at DB_PATH; "postgresql://..." = PostgreSQL
 
-# AI web forecast (second probability source). Key is set by AskMe on the server.
-ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
-WEB_MODEL = os.environ.get("WEB_MODEL", "claude-sonnet-5-5")
-WEB_SEARCH_TOOL = os.environ.get("WEB_SEARCH_TOOL", "web_search_20250305")
-
-WEB_CACHE_HOURS = float(os.environ.get("WEB_CACHE_HOURS", "24"))   # same pattern+timeframe+pair reuses its web forecast; 0 = ask every time
-
 PORT = int(os.environ.get("PORT", "8080"))
 
 # ---- shared phone version (accounts, alerts) ------------------------------
@@ -64,16 +50,51 @@ def _env_flag(name, default):
 
 
 APP_NAME = os.environ.get("APP_NAME", "Trade Alert")
-# the fixed list people can pick from: 20 big coins (USDT-M perpetuals). Set PAIR_CATALOG to change it. New coins, memes and web3
+# the fixed list people can pick from: 50 big coins (USDT-M perpetuals). Set PAIR_CATALOG (comma list) on the server to add or remove coins; at start-up any coin Binance does not list is left out. New coins, memes and web3
 # tokens are left out on purpose: their history is short and much of the market data does not exist. tools/check_pairs.py
 # tells which of these Binance really lists right now.
-TOP_PAIRS = 'BTCUSDT,ETHUSDT,BNBUSDT,SOLUSDT,XRPUSDT,DOGEUSDT,ADAUSDT,TRXUSDT,AVAXUSDT,LINKUSDT,DOTUSDT,LTCUSDT,BCHUSDT,TONUSDT,NEARUSDT,UNIUSDT,ATOMUSDT,ETCUSDT,XLMUSDT,SUIUSDT'.split(",")
+TOP_PAIRS = 'BTCUSDT,XAUUSDT,ETHUSDT,BNBUSDT,SOLUSDT,XRPUSDT,DOGEUSDT,ADAUSDT,TRXUSDT,AVAXUSDT,LINKUSDT,DOTUSDT,LTCUSDT,BCHUSDT,TONUSDT,NEARUSDT,UNIUSDT,ATOMUSDT,ETCUSDT,XLMUSDT,SUIUSDT,HBARUSDT,APTUSDT,ARBUSDT,OPUSDT,INJUSDT,FILUSDT,AAVEUSDT,ICPUSDT,RENDERUSDT,IMXUSDT,STXUSDT,ALGOUSDT,VETUSDT,SEIUSDT,TIAUSDT,JUPUSDT,ENAUSDT,WLDUSDT,FETUSDT,ONDOUSDT,PENDLEUSDT,CRVUSDT,LDOUSDT,GRTUSDT,EGLDUSDT,SANDUSDT,AXSUSDT,POLUSDT,MKRUSDT,THETAUSDT'.split(",")
 PAIR_CATALOG = [p.upper() for p in _env_list("PAIR_CATALOG", TOP_PAIRS)]
+# Spot: a pair followed on the Binance SPOT market is written "BTCUSDT.SPOT"; a futures pair stays "BTCUSDT" exactly as before.
+# SPOT_CATALOG = the coins of the list above that Binance also lists on spot (trimmed at start-up, like PAIR_CATALOG).
+BINANCE_SPOT = os.environ.get("BINANCE_SPOT", "https://api.binance.com")
+SPOT_TAG = ".SPOT"
+FUTURES_ONLY = {"XAUUSDT"}            # gold is a Binance TradFi perpetual: no spot market, so never offered as a spot pair
+SPOT_CATALOG = [p for p in PAIR_CATALOG if p not in FUTURES_ONLY]
+
+
+def is_spot(sym):
+    return isinstance(sym, str) and sym.endswith(SPOT_TAG)
+
+
+def base_of(sym):
+    """The Binance symbol of a followed pair: BTCUSDT.SPOT -> BTCUSDT."""
+    return sym[:-len(SPOT_TAG)] if is_spot(sym) else sym
+
+
+def valid_pair(sym):
+    """Can a person follow this? A futures pair of the list, or a spot pair of a coin Binance also lists on spot."""
+    if not isinstance(sym, str):
+        return False
+    return (base_of(sym) in PAIR_CATALOG and base_of(sym) in SPOT_CATALOG) if is_spot(sym) else sym in PAIR_CATALOG
+
+
+def spot_pairs():
+    """Every spot pair a person can follow: ["BTCUSDT.SPOT", ...]."""
+    return [p + SPOT_TAG for p in PAIR_CATALOG if p in SPOT_CATALOG]
+
+
+def pair_label(sym, mine=()):
+    """What a person reads: BTCUSDT (Spot). A futures pair says (Futures) only when the same person also follows its spot twin."""
+    if is_spot(sym):
+        return base_of(sym) + " (Spot)"
+    return sym + " (Futures)" if (sym + SPOT_TAG) in (mine or ()) else sym
+
+
 ALLOWED_TIMEFRAMES = [t for t in _env_list("ALLOWED_TIMEFRAMES", list(TF_MINUTES)) if t in TF_MINUTES]
 MAX_PAIRS_PER_USER = int(os.environ.get("MAX_PAIRS_PER_USER", "5"))
-MAX_TFS_PER_USER = int(os.environ.get("MAX_TFS_PER_USER", "6"))
+MAX_TFS_PER_USER = int(os.environ.get("MAX_TFS_PER_USER", "12"))
 MAX_USERS = int(os.environ.get("MAX_USERS", "0"))                                # 0 = no limit on sign-ups
-WEB_FORECAST_ON = _env_flag("WEB_FORECAST_ON", True)                             # AI web forecast for everyone
 
 SECRET_KEY = os.environ.get("SECRET_KEY", "")                                    # empty = made once and kept in the database
 COOKIE_SECURE = _env_flag("COOKIE_SECURE", True)                                 # set COOKIE_SECURE=0 only to test over plain http
@@ -146,8 +167,6 @@ CALENDAR_CHECK_SECONDS = float(os.environ.get("CALENDAR_CHECK_SECONDS", "30"))  
 CALENDAR_LEADS = [int(x) for x in os.environ.get("CALENDAR_LEADS", "5,15,30,60").split(",") if x.strip()]   # minutes before the event
 CALENDAR_CURRENCIES = [x.strip().upper() for x in os.environ.get("CALENDAR_CURRENCIES", "USD,EUR,GBP,JPY,CNY,CAD,AUD,CHF,NZD").split(",") if x.strip()]
 CALENDAR_MAX_PER_HOUR = int(os.environ.get("CALENDAR_MAX_PER_HOUR", "10"))
-# Combos (two different signals close together): how many candles count as "close together". A placeholder: change when decided.
-COMBO_WINDOW = int(os.environ.get("COMBO_WINDOW", "3"))
 # Payments (Stripe) and trials. All of these are placeholders: payments stay off until the keys are set, trials stay off until TRIAL_ENABLED=1.
 STRIPE_SECRET_KEY = os.environ.get("STRIPE_SECRET_KEY", "").strip()                 # empty = payments off
 STRIPE_WEBHOOK_SECRET = os.environ.get("STRIPE_WEBHOOK_SECRET", "").strip()         # empty = the webhook refuses everything

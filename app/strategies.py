@@ -554,6 +554,126 @@ def e_volbreak(ctx, vn, vmult, bars):
 
 
 # ---------------------------------------------------------------- the list of single strategies
+# ---------------------------------------------------------------- price-action and time strategies (CRT, Silver Bullet, Power of 3)
+@kern
+def e_crt(ctx, min_range, within):
+    """Candle Range Theory: a range candle (at least `min_range` x ATR tall); a later candle (within `within` candles) goes past
+    its low (bullish) or high (bearish) and closes back inside the range."""
+    n, h, l, c, a = ctx.n, ctx.np_h, ctx.np_l, ctx.np_c, ctx.np_atr
+    up, dn = np.zeros(n, bool), np.zeros(n, bool)
+    for i in range(1, n):
+        for m in range(1, within + 1):
+            r = i - m
+            if r < 0:
+                break
+            if m > 1 and (h[i - 1] > h[r] or l[i - 1] < l[r]):      # the range was already left: not a fresh sweep
+                break
+            if not (a[r] > 0 and h[r] - l[r] >= min_range * a[r]):
+                continue
+            if not l[r] < c[i] < h[r]:                    # must close back inside the range
+                continue
+            u, d = bool(l[i] < l[r]), bool(h[i] > h[r])
+            if u or d:
+                up[i], dn[i] = u and not d, d and not u       # both sides taken on one candle says nothing
+                break
+    return both_ways(up, dn)
+
+
+@kern
+def _ny_clock(ctx):
+    """Minute of the day and day number in New York time (daylight saving included) for each candle."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    ny = ZoneInfo("America/New_York")
+    mod, day = np.zeros(ctx.n, int), np.zeros(ctx.n, int)
+    for i, t in enumerate(ctx.t):
+        d = datetime.fromtimestamp(int(t) / 1000.0, ny)
+        mod[i], day[i] = d.hour * 60 + d.minute, d.toordinal()
+    return mod, day
+
+
+@kern
+def e_silver(ctx, start_h, length_h):
+    """Silver Bullet: a fair value gap forms inside the New York time window; the first return into it, inside the same window,
+    says bullish (gap up) or bearish (gap down). The gap is dropped if a candle closes through it."""
+    n, h, l, c = ctx.n, ctx.np_h, ctx.np_l, ctx.np_c
+    tfm = config.TF_MINUTES[ctx.tf]
+    if tfm > 30 or length_h * 60 < tfm * 5:          # the window must hold several candles
+        return np.zeros(n, int)
+    mod, day = _ny_clock(ctx)
+    a, b = start_h * 60, (start_h + length_h) * 60
+    up, dn = np.zeros(n, bool), np.zeros(n, bool)
+    gaps, cur = [], None
+    for i in range(n):
+        inside = a <= mod[i] < b
+        if day[i] != cur or not inside:
+            gaps = []
+            cur = day[i]
+        if not inside:
+            continue
+        keep = []
+        for g in gaps:                                # the gaps formed on earlier candles of this window
+            if g[0] == 1:
+                if c[i] < g[1]:
+                    continue
+                if l[i] <= g[2]:
+                    up[i] = True
+                    continue
+            else:
+                if c[i] > g[2]:
+                    continue
+                if h[i] >= g[1]:
+                    dn[i] = True
+                    continue
+            keep.append(g)
+        gaps = keep
+        if i >= 2 and mod[i - 2] >= a and day[i - 2] == day[i]:      # a new gap whose three candles are all inside the window
+            if l[i] > h[i - 2]:
+                gaps.append((1, h[i - 2], l[i]))
+            elif h[i] < l[i - 2]:
+                gaps.append((-1, h[i], l[i - 2]))
+    return both_ways(up, dn)
+
+
+@kern
+def e_po3(ctx, acc_hours):
+    """Power of 3 (accumulate, manipulate, distribute) on the UTC day: the first `acc_hours` make the range; then price sweeps
+    ONE side and closes back inside; the alert comes when it then closes past the middle of the range, away from the sweep."""
+    n, h, l, c = ctx.n, ctx.np_h, ctx.np_l, ctx.np_c
+    tfm = config.TF_MINUTES[ctx.tf]
+    out = np.zeros(n, int)
+    if tfm >= 240 or acc_hours * 60 < tfm * 3:       # the range needs at least 3 candles
+        return out
+    t = np.asarray(ctx.t, np.int64)
+    day, mod = t // 86_400_000, (t % 86_400_000) // 60_000
+    cur, hi, lo, cnt, sw_lo, sw_hi, back_lo, back_hi, done = None, 0.0, 0.0, 0, False, False, False, False, False
+    for i in range(n):
+        if day[i] != cur:
+            cur, hi, lo, cnt, sw_lo, sw_hi, back_lo, back_hi, done = day[i], -math.inf, math.inf, 0, False, False, False, False, False
+        if mod[i] < acc_hours * 60:                   # accumulation: the range builds
+            hi, lo, cnt = max(hi, h[i]), min(lo, l[i]), cnt + 1
+            continue
+        if done or cnt < 3 or not hi > lo:
+            continue
+        mid = (hi + lo) / 2.0
+        if l[i] < lo:
+            sw_lo = True
+        if h[i] > hi:
+            sw_hi = True
+        if sw_lo and sw_hi:                           # both sides taken: no clean manipulation
+            done = True
+            continue
+        if sw_lo:
+            back_lo = c[i] > lo
+        if sw_hi:
+            back_hi = c[i] < hi
+        if sw_lo and back_lo and c[i] > mid:
+            out[i], done = 1, True
+        elif sw_hi and back_hi and c[i] < mid:
+            out[i], done = -1, True
+    return out
+
+
 SPECS = {}
 ORDER = []
 
@@ -682,6 +802,16 @@ single("ttm_squeeze", "TTM Squeeze Release", "The squeeze (Bollinger inside Kelt
 single("squeeze_momentum", "Squeeze Momentum Zero Cross", "The squeeze momentum (20) crosses above (bullish) or below (bearish) zero.",
        [_len("length", "Length", 20, 2, 200)], lambda c, p: e_sqmom(c, p["length"]))
 
+single("crt", "CRT (Candle Range Theory)", "A big range candle; the next candle goes past its low and closes back inside (bullish), or goes past its high and closes back inside (bearish).",
+       [P("min_range", "Range candle at least (x ATR)", 1.5, 0.0, 10.0), P("within", "Candles to close back (1 = the next one)", 1, 1, 3)],
+       lambda c, p: e_crt(c, p["min_range"], p["within"]))
+single("silver_bullet", "Silver Bullet (New York)", "A fair value gap forms in the New York window (10:00 to 11:00 by default); the first return into it in the same window says bullish (gap up) or bearish (gap down). For 1m to 30m candles.",
+       [P("start", "Window starts (New York hour)", 10, 0, 23), P("length", "Window length (hours)", 1, 1, 4)],
+       lambda c, p: e_silver(c, p["start"], p["length"]),
+       lambda p: None if p["start"] + p["length"] <= 24 else "The window must end by midnight")
+single("power_of_3", "Power of 3 (Accumulate, Manipulate, Distribute)", "The first 8 hours of the UTC day make a range; price sweeps one side, closes back inside, then closes past the middle: bullish after a low sweep, bearish after a high sweep. Once a day. Under 4h.",
+       [P("hours", "Range hours (from 00:00 UTC)", 8, 1, 12)], lambda c, p: e_po3(c, p["hours"]))
+
 
 # ---------------------------------------------------------------- mixes: one event + another event or a state, close together
 def win(ctx, arr, b, i, w):
@@ -740,12 +870,6 @@ mix("mix_squeeze_volume", "Bollinger Squeeze + Volume", "A Bollinger squeeze bre
      _len("vol_len", "Volume average length", 20, 2, 200), P("vol_mult", "Volume x average", 2.0, 1.0, 10.0), P("bars", "Breakout candles", 20, 2, 200)],
     lambda c, i, b, p: win(c, e_boll_squeeze(c, p["bb_len"], p["bb_mult"], p["pct"]), b, i, p["window"])
     and win(c, e_volbreak(c, p["vol_len"], p["vol_mult"], p["bars"]), b, i, p["window"]))
-mix("mix_supertrend_ema", "Supertrend + EMA 50", "Supertrend flip, and price is on the same side of the EMA 50.",
-    [P("atr_len", "ATR length", 10, 2, 100), P("mult", "Factor (x ATR)", 3.0, 0.5, 10.0), WINDOW(), P("ema_len", "EMA length", 50, 2, 500)],
-    lambda c, i, b, p: win(c, e_supertrend(c, p["atr_len"], p["mult"]), b, i, p["window"]) and _above(c, i, b, p["ema_len"]))
-mix("mix_supertrend_rsi", "Supertrend + RSI", "Supertrend flip, and RSI 14 is on the same side of 50.",
-    [P("atr_len", "ATR length", 10, 2, 100), P("mult", "Factor (x ATR)", 3.0, 0.5, 10.0), WINDOW(), RSI_LEN(), RSI_LEVEL()],
-    lambda c, i, b, p: win(c, e_supertrend(c, p["atr_len"], p["mult"]), b, i, p["window"]) and side(rsi_(c, p["rsi_len"])[i], b, p["rsi_level"]))
 mix("mix_stoch_macd", "Stochastic + MACD", "Stochastic cross, and the MACD histogram is on the same side of zero.",
     [P("k_len", "%K length", 14, 2, 200), P("d_len", "%D length", 3, 1, 50), P("low", "Low level", 20, 1, 98), P("high", "High level", 80, 2, 99), WINDOW()] + MACD_P(),
     lambda c, i, b, p: win(c, e_stoch(c, p["k_len"], p["d_len"], p["low"], p["high"]), b, i, p["window"]) and side(_hist(c, p)[i], b, 0),
@@ -783,6 +907,11 @@ mix("mix_obv_trend", "OBV Cross + Trendline Break", "OBV crosses its average, an
     [_len("length", "OBV average length", 20, 2, 300), WINDOW()],
     lambda c, i, b, p: win(c, e_obv(c, p["length"]), b, i, p["window"])
     and named(c, i, lambda d: d["family"] == "Trendline & Channels" and "Break" in d["name"], b, p["window"]))
+
+mix("mix_sweep_fvg", "Liquidity Sweep + FVG", "A liquidity sweep and a fair value gap formed in the same direction (the app's own ICT signals; only the window can be changed).",
+    [WINDOW()],
+    lambda c, i, b, p: named(c, i, lambda d: d["family"] == "ICT" and "Liquidity Sweep" in d["name"], b, p["window"])
+    and named(c, i, lambda d: d["family"] == "ICT" and d["name"].endswith("FVG formed"), b, p["window"]))
 
 
 # ---------------------------------------------------------------- settings: check, save, canonical form
@@ -831,9 +960,10 @@ def describe(key, p):
     return ", ".join(bits)
 
 
-def catalog():
+def catalog(keys=None):
+    """The strategies as the screens show them. keys = only these (None = all)."""
     return [{"key": k, "name": SPECS[k]["name"], "text": SPECS[k]["text"], "group": SPECS[k]["group"],
-             "params": [p.info() for p in SPECS[k]["params"]]} for k in KEYS]
+             "params": [p.info() for p in SPECS[k]["params"]]} for k in KEYS if keys is None or k in keys]
 
 
 # ---------------------------------------------------------------- what fires
@@ -893,6 +1023,26 @@ def allowed(u):
     return bool(plans.of(u).get("strategies"))
 
 
+def keys_of(plan):
+    """The strategies a plan (as a dict) can use: none if its tab is off, else every one or only the ticked ones."""
+    if not plan.get("strategies"):
+        return []
+    ticked = plan.get("strategy_keys")
+    return list(KEYS) if ticked is None else [k for k in KEYS if k in set(ticked)]
+
+
+def available(u):
+    """The strategies this person's plan can use now (a promotion counts)."""
+    from . import plans
+    return keys_of(plans.of(u))
+
+
+def shown_to(u):
+    """What the Strategies screen lists: the person's own ones, or (if the tab is off for them) what the Pro Max plan has."""
+    from . import plans
+    return available(u) if allowed(u) else keys_of(plans.effective("max"))
+
+
 def enabled(uid):
     from . import users
     rows = users._run(lambda s: s.scalars(sa.select(UserStrategy.key).where(UserStrategy.user_id == uid)).all())
@@ -923,10 +1073,12 @@ def settings_of(uid, key, _saved=None):
 def set_enabled(u, key, on):
     from . import users
     if not allowed(u):
-        raise ValueError("the Common Strategy tab is in the Max plan")
+        raise ValueError("the Common Strategy tab is in the Pro Max plan")
     if not isinstance(on, bool) or not isinstance(key, str) or key not in NAME:
         raise ValueError("no such strategy")
     if on:
+        if key not in available(u):
+            raise ValueError("that strategy is not in your plan")
         users._run(lambda s: db.insert_ignore(s, UserStrategy, {"user_id": u["id"], "key": key}))
     else:
         users._run(lambda s: s.execute(sa.delete(UserStrategy).where(UserStrategy.user_id == u["id"], UserStrategy.key == key)))
@@ -935,24 +1087,30 @@ def set_enabled(u, key, on):
 def set_all(u, on):
     from . import users
     if not allowed(u):
-        raise ValueError("the Common Strategy tab is in the Max plan")
+        raise ValueError("the Common Strategy tab is in the Pro Max plan")
     if not isinstance(on, bool):
         raise ValueError("on or off?")
 
+    can = available(u)
+
     def go(s):
         s.execute(sa.delete(UserStrategy).where(UserStrategy.user_id == u["id"]))
-        if on:
-            s.execute(sa.insert(UserStrategy), [{"user_id": u["id"], "key": k} for k in KEYS])
+        if on and can:
+            s.execute(sa.insert(UserStrategy), [{"user_id": u["id"], "key": k} for k in can])
     users._run(go)
 
 
 def set_params(u, key, raw):
     """Save the person's own numbers for one strategy. Only what differs from the defaults is kept. Returns the full settings."""
-    from . import users
+    from . import plans, users
     if not allowed(u):
-        raise ValueError("the Common Strategy tab is in the Max plan")
+        raise ValueError("the Common Strategy tab is in the Pro Max plan")
+    if not plans.can_edit_params(u):
+        raise ValueError("changing the numbers is in the Pro Max plan")
     if not isinstance(key, str) or key not in SPECS:
         raise ValueError("no such strategy")
+    if key not in available(u):
+        raise ValueError("that strategy is not in your plan")
     p = clean_params(key, raw)
     d = defaults(key)
     diff = {k: v for k, v in p.items() if v != d[k]}
@@ -967,7 +1125,7 @@ def set_params(u, key, raw):
 def reset_params(u, key):
     from . import users
     if not allowed(u):
-        raise ValueError("the Common Strategy tab is in the Max plan")
+        raise ValueError("the Common Strategy tab is in the Pro Max plan")
     if not isinstance(key, str) or key not in SPECS:
         raise ValueError("no such strategy")
     users._run(lambda s: s.execute(sa.delete(UserStrategyParams).where(UserStrategyParams.user_id == u["id"], UserStrategyParams.key == key)))
@@ -976,7 +1134,8 @@ def reset_params(u, key):
 def needs(u):
     """[(key, canonical settings)] this person wants checked."""
     s = saved(u["id"])
-    return [(k, canon(settings_of(u["id"], k, s))) for k in enabled(u["id"])]
+    can = set(available(u))
+    return [(k, canon(settings_of(u["id"], k, s))) for k in enabled(u["id"]) if k in can]
 
 
 def wanted(symbol, tf):

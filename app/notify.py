@@ -16,9 +16,6 @@ def px(x):
     return f"{x:,.2f}" if a >= 100 else f"{x:.4f}" if a >= 1 else f"{x:.6f}"
 
 
-def _top(d):
-    return max(("up", "down", "sideways"), key=lambda k: d[k])
-
 
 def _split(d):
     return f"up {d['up']:.0f}% / down {d['down']:.0f}% / sideways {d['sideways']:.0f}%"
@@ -35,43 +32,22 @@ def target_text(t):
 def pattern_lines(p):
     head = p["name"] + (f": {p['detail']}" if p.get("detail") else "")
     lines = [head]
-    tt = target_text(p.get("target"))
-    if tt:
-        lines.append(tt)
     past = p.get("past") or {}
     if past.get("n"):
-        lines.append(f"Past data ({past['n']} cases{', few' if past.get('few') else ''}): {_split(past)}"
-                     f" -> most likely {_top(past).upper()}")
+        lines.append(f"What happened after the last {past['n']} times{' (few cases)' if past.get('few') else ''}: {_split(past)}")
     else:
-        lines.append("Past data: no earlier cases of this pattern")
-    web = p.get("web") or {}
-    if web.get("status") == "ok":
-        lines.append(f"AI web forecast: {_split(web)} -> most likely {_top(web).upper()}")
+        lines.append("No earlier cases of this pattern")
     return lines
-
-
-def short_line(p):
-    bits = []
-    past = p.get("past") or {}
-    if past.get("n"):
-        bits.append(f"Past {_top(past).upper()} {past[_top(past)]:.0f}%")
-    web = p.get("web") or {}
-    if web.get("status") == "ok":
-        bits.append(f"AI {_top(web).upper()} {web[_top(web)]:.0f}%")
-    tt = p.get("target")
-    if tt and len(tt) == 1:
-        bits.append(f"target {px(tt[0][1])}")
-    return " | ".join(bits)
 
 
 def build(payload):
     """The same alert for every channel: {'title','push_body','text','tag','url'}."""
     sym, tf, pats = payload["symbol"], payload["tf"], payload["patterns"]
     if len(pats) == 1:
-        title = f"{sym} {tf}: {pats[0]['name']}"
-        body = short_line(pats[0]) or pats[0].get("detail", "")
+        title = f"{config.pair_label(sym)} {tf}: {pats[0]['name']}"
+        body = pats[0].get("detail", "")
     else:
-        title = f"{sym} {tf}: {len(pats)} patterns formed"
+        title = f"{config.pair_label(sym)} {tf}: {len(pats)} patterns formed"
         body = ", ".join(p["name"] for p in pats)
     if len(body) > PUSH_BODY_MAX:
         body = body[:PUSH_BODY_MAX - 1].rstrip() + "…"
@@ -99,7 +75,7 @@ def link(sym, tf, close_t):
 def build_locked(lang, n, sym, tf, close_t):
     """The alert for a plan with ads: how many signals, which pair and timeframe, and nothing about what they are."""
     title = i18n.t(lang, "server.signals_identified", n=n)
-    body = i18n.t(lang, "server.open_app", sym=sym, tf=tf)
+    body = i18n.t(lang, "server.open_app", sym=config.pair_label(sym), tf=tf)
     where = link(sym, tf, close_t)
     url = f"\n{config.PUBLIC_URL}{where}" if config.PUBLIC_URL else ""
     return {"title": title, "push_body": body, "text": f"{title}\n{body}{url}\n{config.NOTICE}",
@@ -260,7 +236,7 @@ def build_live(lang, a, value, change):
     metric = i18n.t(lang, LIVE_METRIC.get(a["metric"], "metric.price"))
     window = i18n.t(lang, LIVE_WINDOW[a["window_min"]]) if a.get("window_min") in LIVE_WINDOW else ""
     shown = a["op"].startswith("cross") or a["op"] in ("enter_range", "exit_range")
-    title = i18n.t(lang, LIVE_TEXT[a["op"]], sym=a["symbol"], metric=metric, level=fmt_metric(a["metric"], a["level"]) if shown else f"{a['level']:g}",
+    title = i18n.t(lang, LIVE_TEXT[a["op"]], sym=config.pair_label(a["symbol"]), metric=metric, level=fmt_metric(a["metric"], a["level"]) if shown else f"{a['level']:g}",
                    level2=fmt_metric(a["metric"], a["level2"]) if a.get("level2") is not None else "",
                    window=window, change=f"{abs(change):.2f}" if change is not None else "")
     body = i18n.t(lang, "server.live.now", metric=metric, value=fmt_metric(a["metric"], value))
@@ -432,7 +408,7 @@ def calendar_dispatch(now=None, push_session=None, tg_session=None):
 def build_rule(lang, rule, sym, tf, rid, detail):
     """The small alert for one of a person's own rules."""
     title = i18n.t(lang, "server.rule.title", name=rule)
-    body = i18n.t(lang, "server.rule.body", sym=sym, tf=tf, detail=detail)
+    body = i18n.t(lang, "server.rule.body", sym=config.pair_label(sym), tf=tf, detail=detail)
     return {"title": title, "push_body": body, "text": f"{title}\n{body}\n{config.NOTICE}",
             "tag": f"rule-{rid}-{sym}-{tf}", "url": "/?tab=rules"}
 
@@ -460,7 +436,7 @@ def build_strategy(lang, key, sym, tf, bias, numbers=""):
     """The small alert for one Common Strategy that fired."""
     word = i18n.t(lang, "server.strategy.bullish") if bias == "bullish" else i18n.t(lang, "server.strategy.bearish")
     title = i18n.t(lang, "server.strategy.title", name=strategies.NAME.get(key, key))
-    body = i18n.t(lang, "server.strategy.body", sym=sym, tf=tf, bias=word)
+    body = i18n.t(lang, "server.strategy.body", sym=config.pair_label(sym), tf=tf, bias=word)
     if numbers:
         body += " " + i18n.t(lang, "server.strategy.numbers", numbers=numbers)
     return {"title": title, "push_body": body, "text": f"{title}\n{body}\n{config.NOTICE}",
@@ -509,13 +485,13 @@ def build_mock(lang, ev):
     else:
         side = i18n.t(lang, "server.mock.long") if ev["side"] > 0 else i18n.t(lang, "server.mock.short")
         if kind == "open":
-            title = i18n.t(lang, "server.mock.open.title", side=side, sym=ev["symbol"])
+            title = i18n.t(lang, "server.mock.open.title", side=side, sym=config.pair_label(ev["symbol"]))
             body = i18n.t(lang, "server.mock.open.body", name=ev["name"], tf=ev["tf"], side=side, entry=px(ev["entry"]), lev=ev["lev"],
                           margin=f"{ev['margin']:,.2f}", stop=px(ev["stop"]) if ev.get("stop") is not None else none,
                           tp=px(ev["tp"]) if ev.get("tp") is not None else none, liq=px(ev["liq"]))
             tag = f"mock-{ev['trade_id']}-open"
         else:
-            title = i18n.t(lang, "server.mock.close.title", sym=ev["symbol"], result=f"{_money(ev['pnl'])} USDT")
+            title = i18n.t(lang, "server.mock.close.title", sym=config.pair_label(ev["symbol"]), result=f"{_money(ev['pnl'])} USDT")
             body = i18n.t(lang, "server.mock.close.body", name=ev["name"], tf=ev["tf"], side=side, reason=i18n.t(lang, MOCK_REASON.get(ev["reason"], "server.mock.reason.manual")),
                           exit=px(ev["exit"]), pnl=_money(ev["pnl"]), pct=f"{ev['pnl_pct']:+.1f}", balance=f"{ev['balance']:,.2f}")
             tag = f"mock-{ev['trade_id']}-close"

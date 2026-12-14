@@ -66,8 +66,7 @@ def save(close_t, pats, tf="1h", sym="BTCUSDT", status="ok"):
 
 def pat(name, family):
     return {"name": name, "family": family, "bias": "bullish", "detail": "d", "target": None,
-            "past": {"n": 40, "up": 55.0, "down": 20.0, "sideways": 25.0, "few": False, "candles": 3000, "counts": {}},
-            "web": {"status": "off"}}
+            "past": {"n": 40, "up": 55.0, "down": 20.0, "sideways": 25.0, "few": False, "candles": 3000, "counts": {}}}
 
 
 DIV = pat("Bullish RSI Divergence", "Indicators")

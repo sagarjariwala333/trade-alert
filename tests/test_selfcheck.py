@@ -38,7 +38,7 @@ class Net:
     def get(self, url, params=None, timeout=None, headers=None, auth=None):
         self.calls.append(url)
         pairs = config.PAIR_CATALOG
-        if "/fapi/v1/klines" in url:
+        if "/klines" in url:
             code, body = self._ans(url, (200, [[int(NOW * 1000) - (5 - i) * 3600_000, "1", "2", "0.5", "1.5", "10", 0, 0, 0] for i in range(6)]))
         elif "/ticker/price" in url:
             code, body = self._ans(url, (200, [{"symbol": p, "price": "100.5"} for p in pairs]))
@@ -82,7 +82,7 @@ def setup(monkeypatch):
     monkeypatch.setattr(config, "CALENDAR_URL", "https://cal.example/week.json")
     monkeypatch.setattr(config, "VAPID_SUBJECT", "mailto:owner@example.com")
     for k, v in (("VAPID_PRIVATE_KEY", ""), ("TELEGRAM_BOT_TOKEN", ""), ("STRIPE_SECRET_KEY", ""), ("STRIPE_WEBHOOK_SECRET", ""), ("FCM_PROJECT_ID", ""),
-                 ("FCM_SERVICE_ACCOUNT", ""), ("ANTHROPIC_API_KEY", ""), ("WHALE_ALERT_KEY", ""), ("PUBLIC_URL", "")):
+                 ("FCM_SERVICE_ACCOUNT", ""), ("WHALE_ALERT_KEY", ""), ("PUBLIC_URL", "")):
         monkeypatch.setattr(config, k, v)
     fcm.reset()
 
@@ -93,19 +93,20 @@ def by(rows):
 
 def test_everything_fine_or_skipped_when_every_service_answers():
     rows = by(selfcheck.run(Net()))
-    assert [r["status"] for n, r in rows.items() if n.startswith(("binance", "news", "calendar"))] == ["OK"] * 6
+    assert [r["status"] for n, r in rows.items() if n.startswith(("binance", "news", "calendar"))] == ["OK"] * 7
     assert rows["binance-candles"]["text"].startswith("6 candles")
     assert rows["binance-prices"]["text"] == "2 prices; BTCUSDT 100.50"
     assert rows["binance-pairs"]["text"] == "all 2 pairs on our list are listed"
     assert rows["binance-futures"]["text"] == "all 6 numbers read"
+    assert rows["binance-spot"]["text"] == "6 candles, 2 prices; every coin on our list has a spot market"
     assert rows["news"]["text"] == "Alpha 2, Beta 2"
     assert rows["calendar"]["text"] == "3 events, 1 high impact"
-    assert {rows[n]["status"] for n in ("web-push", "firebase", "telegram", "stripe", "ai-forecast", "whale-alert")} == {"SKIP"}
+    assert {rows[n]["status"] for n in ("web-push", "firebase", "telegram", "stripe", "whale-alert")} == {"SKIP"}
 
 
 def test_the_order_and_names():
-    assert [r["name"] for r in selfcheck.run(Net())] == ["binance-candles", "binance-prices", "binance-pairs", "binance-futures", "news", "calendar",
-                                                         "web-push", "firebase", "telegram", "stripe", "ai-forecast", "whale-alert"]
+    assert [r["name"] for r in selfcheck.run(Net())] == ["binance-candles", "binance-prices", "binance-pairs", "binance-futures", "binance-spot", "news", "calendar",
+                                                         "web-push", "firebase", "telegram", "stripe", "whale-alert"]
 
 
 @pytest.mark.parametrize("key,answer,name,word", [
@@ -181,16 +182,15 @@ def test_stripe_checks(monkeypatch):
 
 
 def test_keys_that_are_only_checked_for_being_set(monkeypatch):
-    monkeypatch.setattr(config, "ANTHROPIC_API_KEY", "k")
     monkeypatch.setattr(config, "WHALE_ALERT_KEY", "k")
     rows = by(selfcheck.run(Net()))
-    assert rows["ai-forecast"]["status"] == "OK" and rows["whale-alert"]["status"] == "OK"
+    assert rows["whale-alert"]["status"] == "OK"
 
 
 def test_only_runs_the_asked_checks():
     n = Net()
     got = [r["name"] for r in selfcheck.run(n, only=["news", "binance"])]
-    assert got == ["binance-candles", "binance-prices", "binance-pairs", "binance-futures", "news"]
+    assert got == ["binance-candles", "binance-prices", "binance-pairs", "binance-futures", "binance-spot", "news"]
     assert [r["name"] for r in selfcheck.run(Net(), only=["calendar"])] == ["calendar"]
     assert selfcheck.run(Net(), only=["nothing"]) == []
 

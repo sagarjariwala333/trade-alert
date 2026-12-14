@@ -22,6 +22,25 @@ def _load():
     return _texts
 
 
+def canonical(name):
+    """The name a pattern is known by in this file (the Fib levels and the divergences of each indicator share one name)."""
+    t = _load()
+    if name in t:
+        return name
+    m = _FIB.match(name or "")
+    if m:
+        return "Fib [x]% Retracement " + m.group(1)
+    m = _DIV.match(name or "")
+    if m:
+        return f"{m.group(1)} {m.group(2) or ''}Divergence"
+    return name
+
+
+def names():
+    """Every single pattern name a person can pick."""
+    return sorted(_load())
+
+
 def text(name):
     """The write-up for one pattern name, or "" if there is none."""
     t = _load()

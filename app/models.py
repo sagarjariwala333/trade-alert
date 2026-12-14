@@ -50,6 +50,7 @@ class User(Base):
     lang: Mapped[str] = _text("")
     sv: Mapped[int] = _int("0")           # session number: a new number logs the person out everywhere
     blocked: Mapped[int] = _int("0")      # set by the admin
+    ref_id: Mapped[str] = _text("")       # the person's own ID (TA-XXXXXX), made once; used to refer friends
 
 
 class Ack(Base):
@@ -167,6 +168,16 @@ class UserSignal(Base):
     __tablename__ = "user_signals"
     user_id: Mapped[int] = mapped_column(Integer, _fk(), primary_key=True, autoincrement=False)
     signal: Mapped[str] = mapped_column(Text, primary_key=True)
+    since_ms: Mapped[int] = _int(big=True)
+
+
+class UserAlert(Base):
+    """One alert of a person: a signal (a signal type such as Divergence, or one single pattern) on one timeframe."""
+    __tablename__ = "user_alerts"
+    user_id: Mapped[int] = mapped_column(Integer, _fk(), primary_key=True, autoincrement=False)
+    kind: Mapped[str] = mapped_column(Text, primary_key=True)          # "family" or "pattern"
+    name: Mapped[str] = mapped_column(Text, primary_key=True)
+    tf: Mapped[str] = mapped_column(Text, primary_key=True)
     since_ms: Mapped[int] = _int(big=True)
 
 
@@ -570,3 +581,67 @@ class WebCache(Base):
     k: Mapped[str] = mapped_column(Text, primary_key=True)
     ts: Mapped[int | None] = _int(nullable=True, big=True)
     payload: Mapped[str | None] = _text(nullable=True)
+
+
+# --------------------------------------------------------------------------------------------- affiliate (people who refer friends)
+# The records below carry no foreign key on purpose: a payment or a notice must stay as proof even if an account is later removed.
+class AffMember(Base):
+    """A person who joined the affiliate program. active = 1 while they are in; left_at is the time of the last leave."""
+    __tablename__ = "aff_members"
+    user_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    active: Mapped[int] = _int("1")
+    since: Mapped[int] = _int("0", big=True)
+    left_at: Mapped[int] = _int("0", big=True)
+    granted_until: Mapped[int] = _int("0", big=True)    # chosen by the admin: free access until this time (0 = not chosen)
+    via: Mapped[str] = _text("self")                    # "self" (joined on their own) or "admin" (chosen)
+
+
+class AffEvent(Base):
+    """Every join and leave, with the time (the proof if there is ever a question)."""
+    __tablename__ = "aff_events"
+    __table_args__ = {"sqlite_autoincrement": True}
+    id: Mapped[int] = _pk_auto()
+    user_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    at: Mapped[int] = _int(big=True)
+    kind: Mapped[str] = _text()                       # "join" or "leave"
+
+
+class Referral(Base):
+    """Who brought whom. One row per referred person, made at sign-up and never changed."""
+    __tablename__ = "referrals"
+    referred_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    referrer_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    at: Mapped[int] = _int(big=True)
+    code: Mapped[str] = _text("")                     # the ID that was used
+    signup_bp: Mapped[int | None] = mapped_column(Integer, nullable=True)      # new-sign-up share in hundredths of a percent, fixed on the sign-up day
+
+
+class AffPayment(Base):
+    """One payment of a referred person, as entered by the admin, and the bonus it earns."""
+    __tablename__ = "aff_payments"
+    __table_args__ = {"sqlite_autoincrement": True}
+    id: Mapped[int] = _pk_auto()
+    referred_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    referrer_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    at: Mapped[int] = _int(big=True)
+    amount: Mapped[int] = _int("0", big=True)         # cents
+    kind: Mapped[str] = _text()                       # "signup" (the first payment) or "ongoing"
+    pct_bp: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    commission: Mapped[int] = _int("0", big=True)     # cents
+    status: Mapped[str] = _text("owed")               # owed, paid, none (no bonus), norate (no percentage was set yet)
+    paid_at: Mapped[int] = _int("0", big=True)
+    note: Mapped[str] = _text("")
+    hold_until: Mapped[int] = _int("0", big=True)    # the bonus can be paid out only from this time (0 = no holding period)
+    refund_of: Mapped[int] = _int("0")               # for a refund row: the number of the payment it takes back
+
+
+class Notice(Base):
+    """A short message shown to a person in the app until they dismiss it."""
+    __tablename__ = "notices"
+    __table_args__ = {"sqlite_autoincrement": True}
+    id: Mapped[int] = _pk_auto()
+    user_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    at: Mapped[int] = _int(big=True)
+    kind: Mapped[str] = _text()
+    data: Mapped[str] = _text("{}")
+    seen: Mapped[int] = _int("0")
