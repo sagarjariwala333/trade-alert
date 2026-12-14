@@ -353,8 +353,7 @@ def test_source_checks():
     assert B.clean_source(u, GOOD) == GOOD
     assert B.clean_source(u, {"kind": "signal", "family": "Candlestick", "bias": "bullish", "word": " Engulfing "})["word"] == "Engulfing"
     assert B.clean_source(u, {"kind": "signal"}) == GOOD
-    assert B.clean_source(u, {"kind": "signal", "family": combos.FAMILY})["family"] == combos.FAMILY
-    for bad in (None, [], "x", {}, {"kind": "x"}, {"kind": "signal", "family": "Nope"}, {"kind": "signal", "bias": "up"}, {"kind": "signal", "word": "a" * 61},
+    for bad in (None, [], "x", {}, {"kind": "x"}, {"kind": "signal", "family": "Nope"}, {"kind": "signal", "family": "Combos"}, {"kind": "signal", "bias": "up"}, {"kind": "signal", "word": "a" * 61},
                 {"kind": "signal", "word": "<b>"}, {"kind": "signal", "word": 5}, {"kind": "signal", "family": ["Any"]}):
         with pytest.raises(ValueError):
             B.clean_source(u, bad)

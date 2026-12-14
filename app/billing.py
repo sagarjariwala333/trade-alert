@@ -18,7 +18,7 @@ import time
 
 import sqlalchemy as sa
 
-from . import config, db, plans, users
+from . import config, db, plans, pricing, users
 from .models import Billing, BillingEvent
 
 PAID = ("basic", "max")
@@ -153,6 +153,33 @@ def cancel_for_delete(uid, session=None):
     return True
 
 
+def _get(path, session=None):
+    import requests
+    s = session or requests
+    r = s.get(API + path, auth=(config.STRIPE_SECRET_KEY, ""), timeout=15)
+    j = r.json()
+    if r.status_code != 200 or not isinstance(j, dict):
+        raise ValueError("the payment service did not answer")
+    return j
+
+
+def stripe_price(plan, session=None):
+    """What Stripe really charges for this plan: {'cents', 'currency'}, or None if it cannot be asked (then nothing is blocked)."""
+    try:
+        j = _get("/prices/" + str(config.STRIPE_PRICES.get(plan, "")), session)
+        return {"cents": int(j["unit_amount"]), "currency": str(j["currency"])}
+    except Exception:       # noqa: BLE001 - not reachable or odd answer: unknown
+        return None
+
+
+def stripe_coupon(coupon_id, session=None):
+    """The coupon as Stripe has it (duration, duration_in_months, percent_off, amount_off), or None if it cannot be asked."""
+    try:
+        return _get("/coupons/" + str(coupon_id), session)
+    except Exception:       # noqa: BLE001
+        return None
+
+
 def _page(j):
     url = j.get("url")
     if not isinstance(url, str) or not url.startswith("https://"):
@@ -165,7 +192,7 @@ def checkout(u, plan, session=None, now=None):
     if not enabled():
         raise ValueError("payments are not switched on yet")
     if plan not in PAID or not config.STRIPE_PRICES.get(plan):
-        raise ValueError("pick Basic or Max")
+        raise ValueError("pick Pro or Pro Max")
     if not config.PUBLIC_URL:
         raise ValueError("payments are not set up yet")
     b = get(u["id"])
@@ -175,6 +202,16 @@ def checkout(u, plan, session=None, now=None):
     form = {"mode": "subscription", "line_items[0][price]": config.STRIPE_PRICES[plan], "line_items[0][quantity]": "1",
             "client_reference_id": uid, "success_url": config.PUBLIC_URL + "/?billing=ok", "cancel_url": config.PUBLIC_URL + "/?billing=cancel",
             "metadata[plan]": plan, "metadata[uid]": uid, "subscription_data[metadata][plan]": plan, "subscription_data[metadata][uid]": uid}
+    live = pricing.list_cents(plan)
+    if live is not None:                                 # what is shown must be what is charged
+        got = stripe_price(plan, session)
+        if got and got["cents"] != live:
+            raise ValueError("the price is being updated, please try again later")
+    coupon, offer = pricing.coupon_for(plan, now)
+    if coupon:                                       # the offer price for the months the owner set (a coupon made in Stripe)
+        form["discounts[0][coupon]"] = coupon
+        form["metadata[promo]"] = str(offer["id"])
+    pricing.note_checkout(u["id"], plan, offer if coupon else None, now)
     if b["customer"]:
         form["customer"] = b["customer"]
     else:
@@ -236,12 +273,15 @@ def _first_price(sub):
         return None
 
 
-def _apply(uid, status, plan, now):
-    """Set the person's plan from a subscription status."""
+def _apply(uid, status, plan, now, lock=True):
+    """Set the person's plan from a subscription status. The locked offer months start with the first real payment (status 'active'), not in a free trial."""
     if status in ACTIVE and plan in PAID:
         users.set_plan(uid, plan)
+        if lock and status in ("active", "past_due"):
+            pricing.confirm_lock(uid, plan, now)
     elif status in ENDED:
         users.set_plan(uid, fallback_plan(uid, now))
+        pricing.clear_lock(uid)
 
 
 def handle(event, now=None):
@@ -282,7 +322,7 @@ def _handle(kind, obj, now):
         if md.get("trial2") == "1":
             keep["trial2_used"] = True
         _save(uid, **keep)
-        _apply(uid, "active", plan, now)
+        _apply(uid, "active", plan, now, lock=md.get("trial2") != "1")
         return True
     if kind == "invoice.payment_failed":
         uid = _find(obj.get("customer") or "", obj.get("subscription") or "")
@@ -324,8 +364,14 @@ def receive(payload, header, now=None):
 
 
 # ---------------------------------------------------------------- for the app
+def _lock_if_same_plan(uid, b, now):
+    """The offer terms the person keeps, shown only while they are subscribed to the plan the offer was for."""
+    lock = pricing.lock_of(uid, now)
+    return lock if lock and b["status"] in ACTIVE and lock["plan"] == b["plan"] else None
+
+
 def status(u, now=None):
     b = get(u["id"])
     return {"payments": enabled(), "subscribed": b["status"] in ACTIVE, "status": b["status"], "plan": b["plan"] if b["status"] in ACTIVE else "",
-            "paid_plans": [p for p in PAID if config.STRIPE_PRICES.get(p)], "prices": {p: config.PRICE_TEXT.get(p, "") for p in PAID},
+            "paid_plans": [p for p in PAID if config.STRIPE_PRICES.get(p)], "prices": {p: config.PRICE_TEXT.get(p, "") for p in PAID}, "pricing": pricing.view(now), "lock": _lock_if_same_plan(u["id"], b, now),
             "trial": trial_state(u, now)}

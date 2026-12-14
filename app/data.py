@@ -1,4 +1,4 @@
-"""Candle data: Binance USDT-M futures klines, cached in SQLite.
+"""Candle data: Binance USDT-M futures klines (or SPOT klines for a pair written BTCUSDT.SPOT), cached in SQLite.
 
 Only CLOSED candles are stored. Times are UTC milliseconds (Binance open time).
 """
@@ -10,7 +10,7 @@ from sqlalchemy import func, select
 from . import config, db
 from .models import Candle
 
-DEFAULT_START_MS = 1567296000000  # 2019-09-01 UTC (Binance futures launch)
+DEFAULT_START_MS = 1567296000000  # 2019-09-01 UTC (Binance futures launch; spot coins that are younger simply start later)
 _lock = threading.Lock()
 
 
@@ -32,7 +32,10 @@ def fetch_klines(symbol, tf, start_ms, end_ms=None, session=None, limit=1500):
     params = {"symbol": symbol, "interval": tf, "startTime": int(start_ms), "limit": limit}
     if end_ms:
         params["endTime"] = int(end_ms)
-    url = config.BINANCE_FAPI + "/fapi/v1/klines"
+    if config.is_spot(symbol):
+        url, params["symbol"] = config.BINANCE_SPOT + "/api/v3/klines", config.base_of(symbol)
+    else:
+        url = config.BINANCE_FAPI + "/fapi/v1/klines"
     last_err = None
     for attempt in range(6):
         try:

@@ -29,7 +29,7 @@ def db(tmp_path, monkeypatch):
 
 def pat(name="Hammer"):
     return {"name": name, "family": "Candlestick", "bias": "bullish", "detail": "d", "target": None,
-            "past": {"n": 0}, "web": {"status": "off"}}
+            "past": {"n": 0}}
 
 
 def payload(close_t=6000, tf="1h", sym="BTCUSDT"):

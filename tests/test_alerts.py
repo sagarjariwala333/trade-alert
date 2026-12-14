@@ -117,11 +117,10 @@ def test_send_network_error_and_bad_keys():
 
 # ---------------------------------------------------------------- the alert text
 def pat(name="Double Bottom", detail="neckline 135.20, reversal", target=((("target", 150.8),)), n=40, few=False,
-        up=55.0, down=20.0, side=25.0, web=True):
+        up=55.0, down=20.0, side=25.0):
     p = {"name": name, "family": "Chart Pattern", "bias": "bullish", "detail": detail,
          "target": [list(t) for t in target] if target else None,
          "past": {"n": n, "up": up, "down": down, "sideways": side, "few": few, "candles": 3000, "counts": {}}}
-    p["web"] = {"status": "ok", "up": 30.0, "down": 50.0, "sideways": 20.0, "basis": "b"} if web else {"status": "off"}
     return p
 
 
@@ -134,19 +133,19 @@ def test_message_for_one_pattern():
     m = notify.build(payload([pat()]))
     assert m["title"] == "BTCUSDT 4h: Double Bottom" and m["tag"] == "BTCUSDT-4h"
     t = m["text"]
-    assert "neckline 135.20, reversal" in t and "Textbook target 150.80" in t
-    assert "up 55% / down 20% / sideways 25% -> most likely UP" in t
-    assert "AI web forecast: up 30% / down 50% / sideways 20% -> most likely DOWN" in t
+    assert "neckline 135.20, reversal" in t and "target" not in t.lower()
+    assert "up 55% / down 20% / sideways 25%" in t and "most likely" not in t
+    assert "AI web forecast" not in t
     assert "Candle closed 2026-10-31 08:00 SGT, close 135.40" in t and config.NOTICE in t
-    assert m["push_body"] == "Past UP 55% | AI DOWN 50% | target 150.80"
+    assert m["push_body"] == "neckline 135.20, reversal"
 
 
 def test_message_two_targets_few_and_no_past():
     m = notify.build(payload([pat("Bullish Gartley", "D 108.36, reversal", (("38.2%", 120.5), ("61.8%", 128.04)), few=True),
-                              pat("Hammer", "", None, n=0, web=False)]))
+                              pat("Hammer", "", None, n=0)]))
     t = m["text"]
-    assert "Textbook targets 38.2% 120.50, 61.8% 128.04" in t and "(40 cases, few)" in t
-    assert "Past data: no earlier cases of this pattern" in t
+    assert "Textbook" not in t and "after the last 40 times (few cases)" in t
+    assert "No earlier cases of this pattern" in t
     assert m["title"] == "BTCUSDT 4h: 2 patterns formed" and m["push_body"] == "Bullish Gartley, Hammer"
 
 

@@ -832,7 +832,7 @@ def test_test_alert_includes_email_only_when_it_is_on(mail):
     E.confirm(E.get(u["id"])["token"], now=T + 1)
     n = len(sent(mail))
     assert E.send_test(users.get_user(u["id"]), now=T + 5) == 1 and len(sent(mail)) == n + 1
-    assert "test email" in sent(mail)[-1]["json"]["subject"] and "Your email alerts work." in sent(mail)[-1]["json"]["text"]
+    assert sent(mail)[-1]["json"]["subject"] == "Trade Alert: Test email" and "Your email alerts work." in sent(mail)[-1]["json"]["text"]
     E.save_settings(users.get_user(u["id"]), False, "now", 8, ["signal"], None, None)
     assert E.send_test(users.get_user(u["id"]), now=T + 6) == 0
 

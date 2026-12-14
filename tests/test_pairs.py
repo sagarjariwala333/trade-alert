@@ -12,9 +12,9 @@ tool = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(tool)
 
 
-def test_the_default_list_is_20_different_usdt_pairs_with_bitcoin_first():
-    assert len(config.TOP_PAIRS) == 20 and len(set(config.TOP_PAIRS)) == 20
-    assert config.TOP_PAIRS[0] == "BTCUSDT" and all(p.endswith("USDT") and p == p.upper() and p.isalnum() for p in config.TOP_PAIRS)
+def test_the_default_list_is_50_coins_plus_gold_all_different_usdt_pairs_with_bitcoin_first_and_gold_second():
+    assert len(config.TOP_PAIRS) == 51 and len(set(config.TOP_PAIRS)) == 51
+    assert config.TOP_PAIRS[:2] == ["BTCUSDT", "XAUUSDT"] and all(p.endswith("USDT") and p == p.upper() and p.isalnum() for p in config.TOP_PAIRS)
     assert not [p for p in config.TOP_PAIRS if p.startswith(("1000", "10000"))]          # no meme-style contracts
 
 
@@ -29,11 +29,11 @@ def test_the_list_can_be_changed_without_touching_code(monkeypatch):
     assert c.PAIR_CATALOG == c.TOP_PAIRS
 
 
-def test_a_new_account_still_starts_on_bitcoin_only(tmp_path, monkeypatch):
+def test_a_new_account_starts_on_bitcoin_and_gold(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DATA_DIR", str(tmp_path))
     monkeypatch.setattr(config, "DB_PATH", str(tmp_path / "p.db"))
     u = users.create_user("a@x.com", "password1", True)
-    assert u["pairs"] == ["BTCUSDT"]
+    assert u["pairs"] == ["BTCUSDT", "XAUUSDT"]
     users.save_prefs(u["id"], ["BTCUSDT", "SUIUSDT", "TONUSDT", "ETHUSDT", "SOLUSDT"], ["1h"], True, True)
     with pytest.raises(ValueError, match="at most"):
         users.save_prefs(u["id"], config.TOP_PAIRS[:6], ["1h"], True, True)

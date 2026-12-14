@@ -53,12 +53,43 @@ def fetch_ticker24(session=None):
 
 
 def fetch_symbols(session=None):
-    """Symbols Binance lists right now as trading USDT-M perpetuals."""
+    """Symbols Binance lists right now as trading USDT-M perpetuals (gold is a TradFi perpetual)."""
     info = _get("/fapi/v1/exchangeInfo", None, session)
     out = set()
     for row in info.get("symbols", []) if isinstance(info, dict) else []:
-        if isinstance(row, dict) and row.get("status") == "TRADING" and row.get("contractType") == "PERPETUAL" and row.get("quoteAsset") == "USDT":
+        if isinstance(row, dict) and row.get("status") == "TRADING" and row.get("contractType") in ("PERPETUAL", "TRADIFI_PERPETUAL") and row.get("quoteAsset") == "USDT":
             out.add(str(row.get("symbol")))
+    return out
+
+
+def _get_spot(path, params=None, session=None):
+    import requests
+    s = session or requests
+    r = s.get(config.BINANCE_SPOT + path, params=params, timeout=10)
+    if r.status_code != 200:
+        raise RuntimeError(f"Binance error {r.status_code}")
+    return r.json()
+
+
+def fetch_spot_symbols(session=None):
+    """Symbols Binance lists right now as trading on the SPOT market against USDT."""
+    info = _get_spot("/api/v3/exchangeInfo", {"permissions": "SPOT"}, session)
+    out = set()
+    for row in info.get("symbols", []) if isinstance(info, dict) else []:
+        if isinstance(row, dict) and row.get("status") == "TRADING" and row.get("quoteAsset") == "USDT":
+            out.add(str(row.get("symbol")))
+    return out
+
+
+def fetch_spot_prices(session=None):
+    """{"BTCUSDT.SPOT": last spot price} for every spot pair on the list, in one call."""
+    rows = _get_spot("/api/v3/ticker/price", None, session)
+    out = {}
+    for row in rows if isinstance(rows, list) else []:
+        sym = row.get("symbol") if isinstance(row, dict) else None
+        v = _num(row.get("price")) if isinstance(row, dict) else None
+        if sym in config.SPOT_CATALOG and sym in config.PAIR_CATALOG and v is not None and v > 0:
+            out[sym + config.SPOT_TAG] = v
     return out
 
 

@@ -165,7 +165,7 @@ def save_settings(u, enabled, mode, hour, kinds, pairs, tfs):
     if isinstance(hour, bool) or not isinstance(hour, int) or not 0 <= hour <= 23:
         raise ValueError("the hour is from 0 to 23")
     ks = _clean_subset(kinds, KINDS, "the kinds of alert")
-    ps = _clean_subset(pairs, config.PAIR_CATALOG, "the pairs")
+    ps = _clean_subset(pairs, list(config.PAIR_CATALOG) + config.spot_pairs(), "the pairs")
     ts = _clean_subset(tfs, config.ALLOWED_TIMEFRAMES, "the timeframes")
     if enabled and not s["confirmed"]:
         raise ValueError("confirm your address first: use the link we sent")

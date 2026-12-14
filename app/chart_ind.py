@@ -654,6 +654,7 @@ def clean_list(u, raw):
     if len(raw) > max_at_once(u):
         raise ValueError(f"you can have {max_at_once(u)} indicators at once")
     ok = set(keys_of(u))
+    own = plans.can_edit_params(u)               # a plan without it always gets the standard numbers (a saved layout is not refused)
     out = []
     for it in raw:
         if not isinstance(it, dict) or set(it) - {"key", "params"}:
@@ -663,7 +664,7 @@ def clean_list(u, raw):
             raise ValueError("no such indicator")
         if key not in ok:
             raise ValueError("that indicator is not in your plan")
-        out.append({"key": key, "params": clean_params(key, it.get("params"))})
+        out.append({"key": key, "params": clean_params(key, it.get("params") if own else None)})
     return out
 
 

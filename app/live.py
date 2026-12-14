@@ -141,10 +141,12 @@ def create(u, b):
     sym = str(b.get("symbol") or "").upper()
     metric = str(b.get("metric") or "price")
     op = str(b.get("op") or "")
-    if sym not in config.PAIR_CATALOG:
+    if not config.valid_pair(sym):
         raise ValueError("that pair is not on the list")
     if metric not in METRICS or metric not in metrics_for(u):
         raise ValueError("that number is not available")
+    if config.is_spot(sym) and METRICS[metric].get("futures"):
+        raise ValueError("that number is only for futures pairs")
     if op not in OPS:
         raise ValueError("pick a type of alert")
     now = time.time()

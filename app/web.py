@@ -1,6 +1,5 @@
 """The phone / web app: accounts, each person's own watch list, alerts. Show only: no trading."""
 import os
-import re
 import json
 import time
 from collections import defaultdict, deque
@@ -10,11 +9,13 @@ from urllib.parse import urlparse
 
 from flask import Flask, Response, jsonify, request, send_from_directory, session
 from markupsafe import escape
+from sqlalchemy.exc import DataError
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 from . import access, ads, alert_extras, config, fcm, i18n, notify, plans, telegram, users, webpush
 from . import billing as billing_mod, combos as combos_mod, econ as econ_mod, feedback, liquidations, market, market_tools as mt, news as news_mod, rules as rules_mod, strategies as strategies_mod, whales, chart as chart_mod, chart_ind as chart_ind_mod
-from . import drawings as drawings_mod, legal
+from . import drawings as drawings_mod, legal, writeups
+from . import edu as edu_mod, guide as guide_mod, affiliate as aff_mod, qr as qr_mod, pricing as pricing_mod
 from . import backtest as backtest_mod
 from . import mock_trade as mock_mod
 from . import email_alerts as email_mod
@@ -147,17 +148,18 @@ def create_app(rn, push_session=None, tg_session=None, payments_session=None, ad
         sig = plan.get("signals")
         return {
             "email": u["email"], "admin": mock_mod.is_admin(u), "pairs": u["pairs"], "tfs": u["tfs"], "push_on": u["push_on"], "tg_on": u["tg_on"],
-            "tg_linked": bool(u["tg_chat"]), "devices": len(subs), "app_devices": len(users.fcm_tokens(u["id"])), "lang": u["lang"], "ack": ack_info(),
+            "guide": guide_mod.is_open(u), "ref_id": aff_mod.ref_id_of(u["id"]), "notices": aff_mod.notices_of(u["id"]), "tg_linked": bool(u["tg_chat"]), "devices": len(subs), "app_devices": len(users.fcm_tokens(u["id"])), "lang": u["lang"], "ack": ack_info(),
             "plan": {
-                "name": plans.name_of(u), "label": plan["label"], "max_tf": plan.get("max_tf"), "ads": plan["ads"],
+                "name": plans.name_of(u), "label": plan["label"], "max_tf": plan.get("max_tf"), "min_tf": plan.get("min_tf"), "ads": plan["ads"],
                 "history_items": plan.get("history_items"), "live_alerts": plan.get("live_alerts", 0),
-                "requests": bool(plan.get("requests")), "futures": bool(plan.get("futures")), "whales": bool(plan.get("whales")), "news": bool(plan.get("news")), "calendar": bool(plan.get("calendar")), "custom_rules": int(plan.get("custom_rules") or 0), "strategies": bool(plan.get("strategies")), "chart": bool(plan.get("chart")), "chart_types": chart_mod.types_of(u) if plan.get("chart") else [], "chart_layouts": chart_mod.max_layouts(u), "chart_drawings": drawings_mod.per_pair(u) if drawings_mod.allowed(u) else 0, "replay": chart_mod.chart_allowed_replay(u), "email": bool(email_mod.allowed(u)), "mock": mock_mod.slots_max(u), "backtest": bool(backtest_mod.allowed(u)), "backtest_saved": backtest_mod.saved_max(u), "chart_ind": bool(chart_ind_mod.allowed(u)), "market": bool(mt.allowed(u)), "alert_extras": bool(plan.get("alert_extras")), "live_range": bool(plan.get("live_range")), "market_tfs": list(config.MARKET_TFS) if mt.allowed(u) else [], "watchlist_pairs": mt.watch_max(u), "market_alerts": mt.alerts_max(u), "screeners": mt.screeners_max(u),
-                "signals": None if not sig else {"fixed": sig["fixed"], "slots": sig["slots"],
+                "requests": bool(plan.get("requests")), "futures": bool(plan.get("futures")), "whales": bool(plan.get("whales")), "news": bool(plan.get("news")), "calendar": bool(plan.get("calendar")), "custom_rules": int(plan.get("custom_rules") or 0), "strategies": bool(plan.get("strategies")), "edit_params": bool(plan.get("edit_params")), "chart": bool(plan.get("chart")), "chart_types": chart_mod.types_of(u) if plan.get("chart") else [], "chart_layouts": chart_mod.max_layouts(u), "chart_drawings": drawings_mod.per_pair(u) if drawings_mod.allowed(u) else 0, "replay": chart_mod.chart_allowed_replay(u), "email": bool(email_mod.allowed(u)), "mock": mock_mod.slots_max(u), "backtest": bool(backtest_mod.allowed(u)), "backtest_saved": backtest_mod.saved_max(u), "chart_ind": bool(chart_ind_mod.allowed(u)), "market": bool(mt.allowed(u)), "alert_extras": bool(plan.get("alert_extras")), "live_range": bool(plan.get("live_range")), "market_tfs": list(config.MARKET_TFS) if mt.allowed(u) else [], "watchlist_pairs": mt.watch_max(u), "market_alerts": mt.alerts_max(u), "screeners": mt.screeners_max(u),
+                "alerts": None if users.alert_slots(plan) is None else {"slots": users.alert_slots(plan), "count": len(users.alerts_of(u))},
+                "signals": None if not sig or users.alert_slots(plan) is not None else {"fixed": sig["fixed"], "slots": sig["slots"],
                                                  "choosable": plans.choosable(plan),
                                                  "chosen": sorted(users.chosen_signals(u["id"]))},
             },
             "config": {
-                "app_name": config.APP_NAME, "notice": config.NOTICE, "catalog": config.PAIR_CATALOG,
+                "app_name": config.APP_NAME, "notice": config.NOTICE, "catalog": config.PAIR_CATALOG, "spot": [p for p in config.PAIR_CATALOG if p in config.SPOT_CATALOG],
                 "timeframes": plans.filter_tfs(plan, config.ALLOWED_TIMEFRAMES), "max_pairs": plans.cap(plan, "max_pairs", config.MAX_PAIRS_PER_USER),
                 "max_tfs": plans.cap(plan, "max_tfs", config.MAX_TFS_PER_USER), "push_ready": webpush.ready(),
                 "vapid_public": webpush.public_key() if webpush.ready() else "",
@@ -255,9 +257,13 @@ def create_app(rn, push_session=None, tg_session=None, payments_session=None, ad
         lim.add("signup", ip())
         b = body()
         try:
+            referrer = aff_mod.check_code(b.get("ref"))              # a wrong ID stops the sign-up with a clear message
             u = users.create_user(b.get("email"), b.get("password"), b.get("accept") is True)
         except ValueError as e:
             return jsonify({"error": str(e)}), 400
+        aff_mod.ref_id_of(u["id"])
+        if referrer:
+            aff_mod.attach(u["id"], referrer, b.get("ref"))
         login(u)
         now = time.time()
         session["ack_at"] = now                       # they just accepted the notice to sign up
@@ -318,6 +324,7 @@ def create_app(rn, push_session=None, tg_session=None, payments_session=None, ad
             if not users.password_ok(u["id"], pw):
                 raise ValueError("the password is not right")
             billing_mod.cancel_for_delete(u["id"], payments_session)      # the subscription ends first; if that fails the account stays
+            aff_mod.forget(u["id"])                                       # leaves the referral program first: the people they brought are told, no more bonus is worked out
             shas = feedback.images_of(u["id"])
             users.delete_user(u["id"], pw)
             feedback.drop_files(shas)
@@ -359,6 +366,22 @@ def create_app(rn, push_session=None, tg_session=None, payments_session=None, ad
         rn.bootstrap_all()
         return jsonify({"ok": True})
 
+    @app.post("/api/guide")
+    def api_guide():
+        u = need_user()
+        if not u:
+            return jsonify({"error": "log in first"}), 401
+        b = body()
+        try:
+            if b.get("skip") is True:
+                guide_mod.mark(u["id"])
+                return jsonify({"ok": True})
+            out = guide_mod.finish(u, b.get("coin"), b.get("market"), b.get("tf"), b.get("kind"))
+        except ValueError as e:
+            return jsonify({"error": str(e)}), 400
+        rn.bootstrap_all()
+        return jsonify({"ok": True, **out})
+
     @app.get("/api/latest")
     def api_latest():
         u, bad = need_ack_user()
@@ -370,6 +393,16 @@ def create_app(rn, push_session=None, tg_session=None, payments_session=None, ad
         status = {p: {tf: rn.status.get((p, tf), {"state": "waiting"}) for tf in u["tfs"]} for p in u["pairs"]}
         return jsonify({"pairs": u["pairs"], "timeframes": u["tfs"], "items": items, "status": status,
                         "now_label": runner_mod.label(int(time.time() * 1000))})
+
+    @app.get("/api/edu")
+    def api_edu():
+        u, bad = need_ack_user()
+        if bad:
+            return bad
+        out = edu_mod.current()
+        if request.args.get("archive"):
+            out["past"] = edu_mod.archive()
+        return jsonify(out)
 
     @app.get("/api/analysis")
     def api_analysis():
@@ -407,11 +440,11 @@ def create_app(rn, push_session=None, tg_session=None, payments_session=None, ad
         if mx <= 0:
             return jsonify({"error": "your plan does not have live alerts"}), 403
         users.ack_snooze(u["id"])                              # opened from a live alert: nothing is sent again
-        return jsonify({"alerts": live_mod.listing(u["id"]), "max": mx, "symbols": config.PAIR_CATALOG,
+        return jsonify({"alerts": live_mod.listing(u["id"]), "max": mx, "symbols": list(config.PAIR_CATALOG) + config.spot_pairs(),
                         "metrics": {m: {"signed": i["signed"], "moves": i["moves"]} for m, i in live_mod.metrics_for(u).items()},
                         "windows": list(live_mod.WINDOWS), "expiries": list(alert_extras.EXPIRIES), "note_max": alert_extras.NOTE_MAX,
                         "range_metrics": [m for m, i in live_mod.METRICS.items() if i.get("range")],
-                        "prices": {s: live_mod.last(s, "price") for s in config.PAIR_CATALOG if live_mod.last(s, "price") is not None}})
+                        "prices": {s: live_mod.last(s, "price") for s in list(config.PAIR_CATALOG) + config.spot_pairs() if live_mod.last(s, "price") is not None}})
 
     # ------------------------------------------------------------ futures numbers (open interest, funding, long/short, ...)
     @app.get("/api/futures")
@@ -423,6 +456,8 @@ def create_app(rn, push_session=None, tg_session=None, payments_session=None, ad
             return jsonify({"error": "your plan does not have futures data"}), 403
         out = {}
         for sym in u["pairs"]:
+            if config.is_spot(sym):               # futures numbers exist only for futures pairs
+                continue
             d = market.futures_get(sym)
             row = {"values": d["values"] if d else {}, "ts": int(d["ts"]) if d else None, "next_funding": d["next_funding"] if d else None}
             if liquidations.connected():
@@ -571,7 +606,8 @@ def create_app(rn, push_session=None, tg_session=None, payments_session=None, ad
     # ------------------------------------------------------------ Common Strategy (everybody sees the list; Max switches them on)
     def strategies_answer(u):
         ok = strategies_mod.allowed(u)
-        return {"allowed": ok, "items": strategies_mod.catalog(), "on": strategies_mod.enabled(u["id"]) if ok else [],
+        can = set(strategies_mod.available(u))
+        return {"allowed": ok, "items": strategies_mod.catalog(strategies_mod.shown_to(u)), "on": [k for k in strategies_mod.enabled(u["id"]) if k in can] if ok else [],
                 "mine": strategies_mod.saved(u["id"]) if ok else {},
                 "hits": strategies_mod.hits(u["id"]) if ok else []}
 
@@ -983,6 +1019,191 @@ def create_app(rn, push_session=None, tg_session=None, payments_session=None, ad
     def api_admin_block():
         return admin_do("adminblock", lambda u, b: mock_mod.admin_block(u, b.get("user_id"), b.get("blocked")))
 
+    # ------------------------------------------------------------ Admin panel: the numbers of each plan, promotions, who is on which plan
+    def admin_get(key, fn):
+        u, bad = need_ack_user()
+        if bad:
+            return bad
+        if not mock_mod.is_admin(u):
+            return jsonify({"error": "not allowed"}), 403
+        if lim.blocked(key, str(u["id"]), 60, 60):
+            return jsonify({"error": "slow down a little"}), 429
+        lim.add(key, str(u["id"]))
+        return jsonify(fn(u))
+
+    @app.get("/api/admin/plans")
+    def api_admin_plans():
+        return admin_get("adminplans", lambda u: plans.admin_view())
+
+    @app.post("/api/admin/plans/set")
+    def api_admin_plans_set():
+        return admin_do("adminplanset", lambda u, b: plans.admin_set(u["email"], b.get("plan"), b.get("values")))
+
+    @app.post("/api/admin/plans/reset")
+    def api_admin_plans_reset():
+        return admin_do("adminplanreset", lambda u, b: plans.admin_reset(u["email"], b.get("plan")))
+
+    @app.post("/api/admin/promo")
+    def api_admin_promo():
+        return admin_do("adminpromo", lambda u, b: plans.admin_promo_add(u["email"], b))
+
+    @app.post("/api/admin/promo/delete")
+    def api_admin_promo_delete():
+        return admin_do("adminpromodel", lambda u, b: plans.admin_promo_delete(u["email"], b.get("id")))
+
+    @app.get("/api/admin/people")
+    def api_admin_people():
+        return admin_get("adminpeople", lambda u: {"people": [{"id": p["id"], "email": p["email"], "plan": p["plan"]} for p in users.all_users()[-300:]],
+                                                    "plans": list(plans.PLANS), "labels": {n: plans.effective(n)["label"] for n in plans.PLANS}})
+
+    @app.post("/api/admin/person-plan")
+    def api_admin_person_plan():
+        def go(u, b):
+            uid = b.get("user_id")
+            if not isinstance(uid, int) or isinstance(uid, bool) or not users.get_user(uid):
+                raise ValueError("no such account")
+            users.set_plan(uid, b.get("plan"))
+            return {"ok": True}
+        return admin_do("adminpersonplan", go)
+
+    # ------------------------------------------------------------ Affiliate: a person's own ID, joining and leaving, notices
+    def link_base():
+        return config.PUBLIC_URL or request.url_root.rstrip("/")
+
+    def person_do(key, fn):
+        u, bad = need_ack_user()
+        if bad:
+            return bad
+        if lim.blocked(key, str(u["id"]), 30, 60):
+            return jsonify({"error": "slow down a little"}), 429
+        lim.add(key, str(u["id"]))
+        try:
+            return jsonify(fn(u, body()))
+        except ValueError as e:
+            return jsonify({"error": str(e)}), 400
+
+    @app.get("/api/affiliate")
+    def api_affiliate():
+        return person_do("affview", lambda u, b: aff_mod.member_view(u["id"], link_base()))
+
+    @app.post("/api/affiliate/join")
+    def api_affiliate_join():
+        def go(u, b):
+            aff_mod.self_join(u["id"])
+            return aff_mod.member_view(u["id"], link_base())
+        return person_do("affjoin", go)
+
+    @app.post("/api/affiliate/leave")
+    def api_affiliate_leave():
+        def go(u, b):
+            aff_mod.leave(u["id"])
+            return aff_mod.member_view(u["id"], link_base())
+        return person_do("affleave", go)
+
+    @app.get("/api/affiliate/qr.svg")
+    def api_affiliate_qr():
+        u, bad = need_ack_user()
+        if bad:
+            return bad
+        if not aff_mod.is_member(u["id"]):
+            return jsonify({"error": "join the program first"}), 403
+        return Response(qr_mod.svg(f"{link_base()}/?ref={aff_mod.ref_id_of(u['id'])}"), mimetype="image/svg+xml", headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/notices/dismiss")
+    def api_notice_dismiss():
+        def go(u, b):
+            nid = b.get("id")
+            if not isinstance(nid, int) or isinstance(nid, bool):
+                raise ValueError("no such notice")
+            aff_mod.dismiss(u["id"], nid)
+            return {"ok": True}
+        return person_do("noticedismiss", go)
+
+    # ------------------------------------------------------------ Admin: affiliate rules, people, payments
+    @app.get("/api/admin/affiliate")
+    def api_admin_aff():
+        return admin_get("adminaff", lambda u: aff_mod.admin_view())
+
+    @app.post("/api/admin/affiliate/default")
+    def api_admin_aff_default():
+        return admin_do("adminaffdef", lambda u, b: aff_mod.set_default(u["email"], b))
+
+    @app.post("/api/admin/affiliate/promo")
+    def api_admin_aff_promo():
+        return admin_do("adminaffpromo", lambda u, b: aff_mod.add_promo(u["email"], b))
+
+    @app.post("/api/admin/affiliate/promo/delete")
+    def api_admin_aff_promo_del():
+        return admin_do("adminaffpromodel", lambda u, b: aff_mod.del_promo(u["email"], b.get("id")))
+
+    @app.get("/api/admin/pricing")
+    def api_admin_pricing():
+        return admin_get("adminpricing", lambda u: pricing_mod.admin_view())
+
+    @app.post("/api/admin/pricing/list")
+    def api_admin_pricing_list():
+        return admin_do("adminpricelist", lambda u, b: pricing_mod.set_list(u["email"], b))
+
+    @app.post("/api/admin/pricing/promo")
+    def api_admin_pricing_promo():
+        return admin_do("adminpricepromo", lambda u, b: pricing_mod.add_promo(u["email"], b))
+
+    @app.post("/api/admin/pricing/promo/delete")
+    def api_admin_pricing_promo_del():
+        return admin_do("adminpricepromodel", lambda u, b: pricing_mod.del_promo(u["email"], b.get("id")))
+
+    @app.post("/api/admin/affiliate/money")
+    def api_admin_aff_money():
+        return admin_do("adminaffmoney", lambda u, b: aff_mod.set_money(u["email"], b))
+
+    @app.post("/api/admin/affiliate/refund")
+    def api_admin_aff_refund():
+        return admin_do("adminaffrefund", lambda u, b: aff_mod.refund(u["email"], b.get("id")))
+
+    @app.post("/api/admin/affiliate/payout")
+    def api_admin_aff_payout():
+        def go(u, b):
+            uid = b.get("user_id")
+            if not isinstance(uid, int) or isinstance(uid, bool):
+                raise ValueError("no such account")
+            return aff_mod.payout(u["email"], uid)
+        return admin_do("adminaffpayout", go)
+
+    @app.post("/api/admin/affiliate/appoint")
+    def api_admin_aff_appoint():
+        return admin_do("adminaffappoint", lambda u, b: aff_mod.appoint(u["email"], b))
+
+    @app.post("/api/admin/affiliate/remove")
+    def api_admin_aff_remove():
+        def go(u, b):
+            uid = b.get("user_id")
+            if not isinstance(uid, int) or isinstance(uid, bool):
+                raise ValueError("no such account")
+            return aff_mod.remove(u["email"], uid)
+        return admin_do("adminaffremove", go)
+
+    @app.post("/api/admin/affiliate/own")
+    def api_admin_aff_own():
+        return admin_do("adminaffown", lambda u, b: aff_mod.set_override(u["email"], b))
+
+    @app.post("/api/admin/affiliate/payment")
+    def api_admin_aff_pay():
+        def go(u, b):
+            aff_mod.record_payment(u["email"], b)
+            return aff_mod.admin_view()
+        return admin_do("adminaffpay", go)
+
+    @app.post("/api/admin/affiliate/paid")
+    def api_admin_aff_paid():
+        return admin_do("adminaffpaid", lambda u, b: aff_mod.mark_paid(u["email"], b.get("id")))
+
+    @app.post("/api/admin/affiliate/recalc")
+    def api_admin_aff_recalc():
+        def go(u, b):
+            aff_mod.recalc(u["email"])
+            return aff_mod.admin_view()
+        return admin_do("adminaffrecalc", go)
+
     # ------------------------------------------------------------ Email alerts (an address confirmed by a link, what to send and how)
     def email_gate(key, n, secs=60):
         u, bad = need_ack_user()
@@ -1149,6 +1370,14 @@ def create_app(rn, push_session=None, tg_session=None, payments_session=None, ad
         return jsonify({"ok": True})
 
     # ------------------------------------------------------------ requests from paid people
+    @app.errorhandler(OverflowError)
+    def too_big(e):
+        return jsonify({"error": "that number is too big"}), 400
+
+    @app.errorhandler(DataError)
+    def bad_data(e):
+        return jsonify({"error": "that did not look right"}), 400
+
     @app.errorhandler(413)
     def too_big(_e):
         return jsonify({"error": "that is too big"}), 413
@@ -1205,6 +1434,32 @@ def create_app(rn, push_session=None, tg_session=None, payments_session=None, ad
             return jsonify({"error": "choose a list of signals"}), 400
         try:
             users.save_chosen_signals(u["id"], choose)
+        except ValueError as e:
+            return jsonify({"error": str(e)}), 400
+        return jsonify({"ok": True})
+
+    # ------------------------------------------------------------ plan: the alerts a person has (a signal + a timeframe each)
+    @app.get("/api/my-alerts")
+    def api_my_alerts():
+        u = need_user()
+        if not u:
+            return jsonify({"error": "log in first"}), 401
+        plan = plans.of(u)
+        n = users.alert_slots(plan)
+        return jsonify({"slots": n, "items": [{"kind": a["kind"], "name": a["name"], "tf": a["tf"]} for a in users.alerts_of(u)],
+                        "families": plans.catalog(), "patterns": writeups.names(),
+                        "timeframes": plans.filter_tfs(plan, config.ALLOWED_TIMEFRAMES)})
+
+    @app.post("/api/my-alerts")
+    def api_my_alerts_save():
+        u = need_user()
+        if not u:
+            return jsonify({"error": "log in first"}), 401
+        if lim.blocked("myalerts", str(u["id"]), 30, 60):
+            return jsonify({"error": "slow down a little"}), 429
+        lim.add("myalerts", str(u["id"]))
+        try:
+            users.save_alerts(u["id"], body().get("items"))
         except ValueError as e:
             return jsonify({"error": str(e)}), 400
         return jsonify({"ok": True})
@@ -1276,6 +1531,8 @@ def create_app(rn, push_session=None, tg_session=None, payments_session=None, ad
             return jsonify({"error": "phone alerts are not switched on at the server"}), 400
         b = body()
         keys = b.get("keys") or {}
+        if not isinstance(keys, dict):
+            return jsonify({"error": "the device details did not look right"}), 400
         have = users.push_subs(u["id"])
         if len(have) >= MAX_DEVICES and b.get("endpoint") not in [h["endpoint"] for h in have]:
             return jsonify({"error": f"at most {MAX_DEVICES} devices"}), 400

@@ -11,7 +11,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 from . import config, db, i18n, plans
 from .models import (Ack, Base, FcmToken, Kv, MockSlot, MockTrade, PushSub, Reveal, Sent, Snooze, TgLink, User,
-                     UserSignal, AdSession)
+                     UserSignal, UserAlert, AdSession)
 
 _lock = threading.RLock()
 EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,255}\.[^@\s.]{2,}$")
@@ -30,6 +30,11 @@ def _run(fn):
 def kv_get(key, default=None):
     r = _run(lambda s: s.get(Kv, key))
     return r.v if r else default
+
+
+def kv_prefix(prefix):
+    """Every (key, value) whose key starts with the prefix."""
+    return _run(lambda s: [(r.k, r.v) for r in s.execute(select(Kv).where(Kv.k.like(prefix.replace("%", "\\%").replace("_", "\\_") + "%", escape="\\"))).scalars().all()])
 
 
 def kv_set(key, value):
@@ -67,10 +72,12 @@ def clean_password(raw):
 
 
 def clean_pairs(raw):
+    if raw is not None and not isinstance(raw, (list, tuple)):
+        raise ValueError("pairs must be a list")
     out = []
     for p in raw or []:
         p = str(p).strip().upper()
-        if p not in config.PAIR_CATALOG:
+        if not config.valid_pair(p):
             raise ValueError(f"'{p}' is not on the list")
         if p not in out:
             out.append(p)
@@ -82,6 +89,8 @@ def clean_pairs(raw):
 
 
 def clean_timeframes(raw):
+    if raw is not None and not isinstance(raw, (list, tuple)):
+        raise ValueError("timeframes must be a list")
     out = []
     for t in raw or []:
         t = str(t).strip().lower()
@@ -102,7 +111,7 @@ def default_pairs():
 
 
 def default_timeframes(plan=None):
-    plan = plan or plans.PLANS[plans.default_name()]
+    plan = plan or plans.get_effective(plans.default_name())
     d = [t for t in config.DEFAULT_TIMEFRAMES if t in config.ALLOWED_TIMEFRAMES and plans.tf_ok(plan, t)]
     if not d:
         d = [t for t in config.ALLOWED_TIMEFRAMES if plans.tf_ok(plan, t)]
@@ -117,9 +126,10 @@ def _public(row):
          "push_on": bool(push_on), "tg_on": bool(tg_on), "tg_chat": tg_chat, "accepted": bool(accepted),
          "plan": plan if plan in plans.PLANS else plans.default_name(), "lang": lang or ""}
     # a timeframe the plan does not allow is never used (for example after a move to a smaller plan)
-    ok = plans.filter_tfs(plans.PLANS[u["plan"]], u["tfs"])
-    u["tfs"] = (ok or default_timeframes(plans.PLANS[u["plan"]]))[:plans.cap(plans.PLANS[u["plan"]], "max_tfs", config.MAX_TFS_PER_USER)]
-    u["pairs"] = u["pairs"][:plans.cap(plans.PLANS[u["plan"]], "max_pairs", config.MAX_PAIRS_PER_USER)]
+    eff = plans.get_effective(u["plan"])
+    ok = plans.filter_tfs(eff, u["tfs"])
+    u["tfs"] = (ok or default_timeframes(eff))[:plans.cap(eff, "max_tfs", config.MAX_TFS_PER_USER)]
+    u["pairs"] = u["pairs"][:plans.cap(eff, "max_pairs", config.MAX_PAIRS_PER_USER)]
     return u
 
 
@@ -144,7 +154,7 @@ def create_user(email, password, accepted):
 
     def go(s):
         row = User(email=email, pw=pw, created=int(time.time()), pairs=json.dumps(default_pairs()),
-                   tfs=json.dumps(default_timeframes(plans.PLANS[plan])), accepted=1, plan=plan)
+                   tfs=json.dumps(default_timeframes(plans.get_effective(plan))), accepted=1, plan=plan)
         s.add(row)
         try:
             s.flush()
@@ -196,8 +206,12 @@ def save_prefs(uid, pairs, tfs, push_on, tg_on, lang=None):
         lang = u["lang"]
     elif lang != "" and not i18n.valid(lang):
         raise ValueError("that language is not available")
-    _run(lambda s: s.execute(update(User).where(User.id == uid).values(
-        pairs=json.dumps(pairs), tfs=json.dumps(tfs), push_on=int(bool(push_on)), tg_on=int(bool(tg_on)), lang=lang)))
+    def go(s):
+        s.execute(update(User).where(User.id == uid).values(
+            pairs=json.dumps(pairs), tfs=json.dumps(tfs), push_on=int(bool(push_on)), tg_on=int(bool(tg_on)), lang=lang))
+        if alert_slots(plan) is not None:               # an alert on a timeframe that is no longer watched would never fire
+            s.execute(delete(UserAlert).where(UserAlert.user_id == uid, UserAlert.tf.notin_(tfs)))
+    _run(go)
     return get_user(uid)
 
 
@@ -254,6 +268,83 @@ def save_chosen_signals(uid, chosen, now_ms=None):
                 ses.add(UserSignal(user_id=uid, signal=name, since_ms=now_ms))
     _run(go)
     return chosen_signals(uid)
+
+
+# ---------------------------------------------------------------- alerts: a signal + a timeframe, as many as the plan allows
+ALERT_KINDS = ("family", "pattern")
+
+
+def alert_slots(plan):
+    """How many alerts this plan allows, or None when the plan has no such limit (every signal on every timeframe the person watches)."""
+    n = plan.get("alert_slots")
+    return None if n is None else max(0, int(n))
+
+
+def alerts_of(u):
+    """The person's alerts as they count today: [{kind, name, tf, since_ms}], oldest first. What the plan no longer allows (more than
+    the plan's number, a timeframe it does not allow) is left out, so a move to a smaller plan never breaks anything."""
+    plan = plans.of(u)
+    n = alert_slots(plan)
+    if n is None:
+        return []
+    rows = _run(lambda s: s.execute(select(UserAlert.kind, UserAlert.name, UserAlert.tf, UserAlert.since_ms)
+                                    .where(UserAlert.user_id == u["id"])).all())
+    out = [{"kind": k, "name": nm, "tf": tf, "since_ms": ms} for k, nm, tf, ms in rows if plans.tf_ok(plan, tf)]
+    out.sort(key=lambda a: (a["since_ms"], a["kind"], a["name"], config.TF_MINUTES.get(a["tf"], 0)))
+    return out[:n]
+
+
+def save_alerts(uid, items, now_ms=None):
+    """Replace the person's alerts. An alert that stays keeps its start time. A new one (or one that comes back) starts NOW, so
+    adding never shows the past. Every timeframe used is added to the timeframes the person watches. Raises ValueError."""
+    from . import writeups
+    u = get_user(uid)
+    if not u:
+        raise ValueError("no such account")
+    plan = plans.of(u)
+    n = alert_slots(plan)
+    if n is None:
+        raise ValueError("your plan does not need alerts to be picked")
+    if not isinstance(items, list):
+        raise ValueError("choose a list of alerts")
+    families = set(plans.catalog())
+    names = set(writeups.names())
+    out, seen = [], set()
+    for it in items:
+        if not isinstance(it, dict) or set(it) - {"kind", "name", "tf"}:
+            raise ValueError("the alerts are not right")
+        kind, name, tf = it.get("kind"), it.get("name"), it.get("tf")
+        if kind not in ALERT_KINDS or not isinstance(name, str) or not isinstance(tf, str):
+            raise ValueError("the alerts are not right")
+        if kind == "family" and name not in families or kind == "pattern" and name not in names:
+            raise ValueError(f"'{name}' is not a signal")
+        if tf not in config.ALLOWED_TIMEFRAMES:
+            raise ValueError(f"'{tf}' is not a timeframe")
+        if not plans.tf_ok(plan, tf):
+            raise ValueError(f"'{tf}' is not in the {plan['label']}")
+        key = (kind, name, tf)
+        if key not in seen:
+            seen.add(key)
+            out.append(key)
+    if len(out) > n:
+        raise ValueError(f"you can have {n} alert" + ("" if n == 1 else "s") + " in the " + plan["label"])
+    tfs = set(u["tfs"]) | {tf for _k, _n, tf in out}
+    cap = plans.cap(plan, "max_tfs", config.MAX_TFS_PER_USER)
+    if len(tfs) > cap:
+        raise ValueError(f"at most {cap} timeframes are watched in the {plan['label']}: remove a timeframe in Settings or use fewer timeframes")
+    now_ms = int(now_ms if now_ms is not None else time.time() * 1000)
+    old = {(a["kind"], a["name"], a["tf"]) for a in alerts_of(u)}
+
+    def go(ses):
+        ses.execute(delete(UserAlert).where(UserAlert.user_id == uid))
+        have = {(a["kind"], a["name"], a["tf"]): a["since_ms"] for a in kept}
+        for key in out:
+            ses.add(UserAlert(user_id=uid, kind=key[0], name=key[1], tf=key[2], since_ms=have.get(key, now_ms)))
+        if tfs != set(u["tfs"]):
+            ses.execute(update(User).where(User.id == uid).values(tfs=json.dumps(sorted(tfs, key=lambda x: config.TF_MINUTES[x]))))
+    kept = alerts_of(u)
+    _run(go)
+    return alerts_of(get_user(uid))
 
 
 def signal_starts(u):
@@ -370,7 +461,7 @@ def active_combos():
     for u in all_users():
         for s in u["pairs"]:
             for t in u["tfs"]:
-                if s in config.PAIR_CATALOG and t in config.ALLOWED_TIMEFRAMES:
+                if config.valid_pair(s) and t in config.ALLOWED_TIMEFRAMES:
                     out.add((s, t))
     return out
 

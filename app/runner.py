@@ -8,7 +8,7 @@ from datetime import datetime, timezone, timedelta
 
 from sqlalchemy import select
 
-from . import billing, combos, config, data, econ, email_alerts, live, liquidations, market, market_tools, mock_trade, notify, news, plans, scan, stats, strategies, users, webforecast, whales
+from . import affiliate, billing, combos, config, data, econ, email_alerts, live, liquidations, market, market_tools, mock_trade, notify, news, plans, scan, stats, strategies, users, whales
 from . import db
 from .engine import Ctx
 from .models import Analysis, Processed
@@ -62,7 +62,7 @@ def history(limit=100, symbol=None):
     return [json.loads(r) for r in rows]
 
 
-def analyse(symbol, tf, close_t, web_on=True, session=None, web_fn=None):
+def analyse(symbol, tf, close_t):
     """Build the analysis for the candle that closed at close_t (ms). Pure of scheduling."""
     step = config.tf_ms(tf)
     candles = data.load(symbol, tf, last_n=LIVE_CANDLES)
@@ -88,24 +88,18 @@ def analyse(symbol, tf, close_t, web_on=True, session=None, web_fn=None):
     if not dets:
         base.update(status="no_pattern", patterns=[])
         return base
-    web_fn = web_fn or webforecast.forecast
     pats = []
     for d in dets:
         item = dict(d)
         item["past"] = stats.past_probabilities(symbol, tf, d["name"])
-        if web_on:
-            item["web"] = web_fn(symbol, tf, d["name"], d["detail"], label(close_t), session)
-        else:
-            item["web"] = {"status": "off"}
         pats.append(item)
     base.update(status="ok", patterns=pats)
     return base
 
 
 class Runner:
-    def __init__(self, session=None, web_fn=None, notifier=None):
+    def __init__(self, session=None, notifier=None):
         self.session = session
-        self.web_fn = web_fn
         self.notifier = notifier or notify.dispatch      # called with each finished analysis
         self.status = {}                    # (symbol, tf) -> dict(state, msg)
         self.stop_flag = threading.Event()
@@ -186,7 +180,7 @@ class Runner:
         if ready:
             try:
                 stats.update(symbol, tf)              # count candles that now have their outcome
-                payload = analyse(symbol, tf, close_t, config.WEB_FORECAST_ON, self.session, self.web_fn)
+                payload = analyse(symbol, tf, close_t)
             except Exception as e:  # noqa: BLE001
                 payload = self._error_payload(symbol, tf, close_t, str(e)[:200])
         else:
@@ -250,12 +244,23 @@ class Runner:
                 self.inflight.add(key)
             self.pool.submit(self._run, symbol, tf, close_t)
 
+    def _prices(self, with_spot):
+        """The futures prices, plus the spot prices when somebody follows a spot pair that needs one. A spot feed that fails
+        leaves the futures prices alone."""
+        prices = dict(market.fetch_prices(self.session))
+        if with_spot:
+            try:
+                prices.update(market.fetch_spot_prices(self.session))
+            except Exception:       # noqa: BLE001
+                pass
+        return prices
+
     def live_tick(self, now=None):
         """Read the prices of the pairs somebody has a live alert on, and fire what was reached."""
         want = live.symbols_wanted()
         if not want:
             return []
-        prices = market.fetch_prices(self.session)
+        prices = self._prices(any(config.is_spot(s) for s in want))
         values = {s: {"price": p} for s, p in prices.items() if s in want}
         if liquidations.connected():
             for s in want:
@@ -267,7 +272,7 @@ class Runner:
         """Read the live prices for the Mock Trade slots: move the open pretend trades on and close what was reached."""
         if not mock_trade.watching():
             return []
-        return mock_trade.tick(market.fetch_prices(self.session), now)
+        return mock_trade.tick(self._prices(mock_trade.watching_spot()), now)
 
     def market_sync(self):
         """Download the candles of every coin on the catalog (Market tab). One at a time; never two runs at once."""
@@ -353,7 +358,12 @@ class Runner:
 
     def billing_tick(self, now=None):
         """Move people whose first free trial has ended back to the Free Pack."""
-        return billing.expire_trials(now)
+        n = billing.expire_trials(now)
+        try:
+            affiliate.expire_lapsed(now)           # a free referral period that ended, or a subscription that stopped
+        except Exception:                          # noqa: BLE001 - never stop the other work for this
+            pass
+        return n
 
     def on_liquidation(self, ev):
         """A forced close arrived from the stream: if it is big it is a whale event."""

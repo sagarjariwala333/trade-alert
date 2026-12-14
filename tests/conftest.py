@@ -14,6 +14,20 @@ def _default_plan_is_max(monkeypatch):
     monkeypatch.setattr(config, "DEFAULT_PLAN", "max")
 
 
+@pytest.fixture(autouse=True)
+def _old_signal_numbers(request, monkeypatch):
+    """Many older tests are about HOW the Free pick works, written with the first numbers (Divergence always on + 1 pick; Basic sees
+    everything). The starting numbers have changed (Free: any, 2; Basic: any, 6). The pick rules do not depend on the numbers, so those tests
+    keep the first ones. test_admin_plans.py and test_the_starting_numbers use the real ones."""
+    if request.node.fspath.basename in ("test_admin_plans.py", "test_my_alerts.py") or request.node.name == "test_the_starting_numbers":
+        return
+    from app import plans
+    monkeypatch.setitem(plans.PLANS["free"], "signals", {"fixed": ["Divergence"], "slots": 1})
+    monkeypatch.setitem(plans.PLANS["basic"], "signals", None)
+    for name in ("free", "basic", "max"):                  # the alert limit (a signal + a timeframe each) has its own tests: test_my_alerts.py
+        monkeypatch.setitem(plans.PLANS[name], "alert_slots", None)
+
+
 # ---------------------------------------------------------------- run the whole suite on PostgreSQL
 # TEST_DATABASE_URL=postgresql://user:pass@localhost/pa_test pytest      (an empty database that may be wiped: every test starts clean)
 # Without it, every test uses its own SQLite file, as before.

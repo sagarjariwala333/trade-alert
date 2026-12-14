@@ -34,8 +34,7 @@ def mk(email="f@x.com", plan=None):
 
 def pat(name, family, **kw):
     p = {"name": name, "family": family, "bias": "bullish", "detail": "d " + name, "target": None,
-         "past": {"n": 40, "up": 55.0, "down": 20.0, "sideways": 25.0, "few": False, "candles": 3000, "counts": {}},
-         "web": {"status": "off"}}
+         "past": {"n": 40, "up": 55.0, "down": 20.0, "sideways": 25.0, "few": False, "candles": 3000, "counts": {}}}
     p.update(kw)
     return p
 
@@ -58,7 +57,6 @@ def test_three_plans_and_free_is_the_default():
     assert mk()["plan"] == "free"
     assert plans.PLANS["free"]["ads"] is True and plans.PLANS["max"]["ads"] is False and plans.PLANS["basic"]["ads"] is False
     assert plans.PLANS["free"]["max_tf"] == "1h" and plans.PLANS["free"]["history_items"] == 2
-    assert plans.PLANS["free"]["signals"] == {"fixed": ["Divergence"], "slots": 1}
 
 
 def test_unknown_default_plan_falls_back_to_free(monkeypatch):
@@ -154,7 +152,7 @@ def test_catalog_has_divergence_and_every_family_once():
     from app.patterns import load_all
     cat = plans.catalog()
     assert cat[0] == "Divergence" and len(cat) == len(set(cat))
-    assert set(cat[1:]) == {f for f, _s, _fn in load_all()} | {"Combos"}
+    assert set(cat[1:]) == {f for f, _s, _fn in load_all()} 
     assert "Divergence" not in plans.choosable(plans.PLANS["free"]) and "Harmonic" in plans.choosable(plans.PLANS["free"])
     assert plans.choosable(plans.PLANS["max"]) == []
 
@@ -475,3 +473,10 @@ def test_the_count_in_the_alert_is_only_what_the_person_has():
     notify.dispatch(payload([DIV, GART, HAM]), push, tg)                       # 3 formed; Divergence + Harmonic are theirs
     assert tg.posts[0]["json"]["text"].startswith("2 Signal Identified\nBTCUSDT 1h.")
     assert "Hammer" not in tg.posts[0]["json"]["text"]
+
+
+def test_the_starting_numbers():
+    """Alerts at once (a signal + a timeframe each): Free 2, Basic 6 (a placeholder), Max 24. Only Max changes the numbers of indicators."""
+    assert [plans.PLANS[n]["alert_slots"] for n in ("free", "basic", "max")] == [2, 6, 24]
+    assert all(plans.PLANS[n]["signals"] is None for n in plans.PLANS)
+    assert [plans.PLANS[n]["edit_params"] for n in ("free", "basic", "max")] == [False, False, True]

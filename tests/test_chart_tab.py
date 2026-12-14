@@ -28,7 +28,7 @@ def put_candles(rows, symbol="BTCUSDT", tf="1h", t0=T0):
 
 
 def pat(name, bias):
-    return {"family": "F", "scale": "candle", "name": name, "bias": bias, "detail": "", "target": None, "past": {"n": 0}, "web": {"status": "off"}}
+    return {"family": "F", "scale": "candle", "name": name, "bias": bias, "detail": "", "target": None, "past": {"n": 0}}
 
 
 def put_analysis(i, pats, symbol="BTCUSDT", tf="1h", t0=T0, status="ok"):

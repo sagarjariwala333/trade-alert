@@ -2,7 +2,7 @@
 
 A rule is a name, a window (1 to 5 candles) and 2 or 3 parts. A part is a family (or any), a direction (or any) and,
 if wanted, one word that the signal's name must contain. The rule is checked at every candle close for the pairs and
-timeframes the person watches (combos.fires: same engine as the ready-made combos). When it fires the person gets a
+timeframes the person watches (combos.fires). When it fires the person gets a
 small alert and the hit is kept in a list. A rule fires once per close.
 
 Only the person's own plan decides how many rules they may have (plans.py, "custom_rules").
@@ -26,7 +26,7 @@ MIN_PARTS, MAX_PARTS = 2, 3
 
 
 def families():
-    """The families a part can ask for (the ready-made combos are not offered: a rule is built from single signals)."""
+    """The families a part can ask for (a rule is built from single signals)."""
     from .patterns import load_all
     return sorted({f for f, _s, _fn in load_all()})
 

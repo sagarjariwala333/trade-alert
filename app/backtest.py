@@ -25,7 +25,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import sqlalchemy as sa
 
-from . import chart, combos, config, data, indicators as I, market_tools, plans, rules, scan, strategies, users
+from . import chart, combos, config, data, market_tools, plans, rules, scan, strategies, users
 from .engine import Ctx, WARMUP
 from .models import UserBacktest
 
@@ -150,7 +150,7 @@ def clean_source(u, raw):
     kind = raw.get("kind")
     if kind == "signal":
         fam, bias, word = raw.get("family", "Any"), raw.get("bias", "any"), raw.get("word", "")
-        if fam != "Any" and fam not in rules.families() and fam != combos.FAMILY:
+        if fam != "Any" and fam not in rules.families():
             raise ValueError("pick a family")
         if not isinstance(bias, str) or bias not in rules.BIAS:
             raise ValueError("pick a direction")
@@ -163,7 +163,9 @@ def clean_source(u, raw):
         key = raw.get("key")
         if not isinstance(key, str) or key not in strategies.SPECS:
             raise ValueError("no such strategy")
-        return {"kind": "strategy", "key": key, "params": strategies.clean_params(key, raw.get("params"))}
+        if key not in strategies.available(u):
+            raise ValueError("that strategy is not in your plan")
+        return {"kind": "strategy", "key": key, "params": strategies.clean_params(key, raw.get("params") if plans.can_edit_params(u) else None)}
     if kind == "rule":
         rid = raw.get("id")
         if isinstance(rid, bool) or not isinstance(rid, int) or not any(r["id"] == rid for r in rules.mine(u["id"])):
@@ -721,8 +723,8 @@ def catalog(u):
     else:
         pairs, tfs = list(u["pairs"]), list(u["tfs"])
     ok_strat = strategies.allowed(u)
-    return {"families": rules.families() + [combos.FAMILY], "bias": list(rules.BIAS), "word_max": rules.MAX_WORD,
-            "strategies": strategies.catalog() if ok_strat else [],
+    return {"families": rules.families(), "bias": list(rules.BIAS), "word_max": rules.MAX_WORD,
+            "strategies": strategies.catalog(strategies.available(u)) if ok_strat else [],
             "rules": [{"id": r["id"], "name": r["name"]} for r in rules.mine(u["id"])],
             "pairs": pairs, "tfs": tfs, "own_pairs": list(u["pairs"]), "own_tfs": list(u["tfs"]),
             "sides": list(SIDES), "modes": list(MODES), "sl_modes": list(SL_MODES), "tp_modes": list(TP_MODES), "tr_modes": list(TR_MODES), "splits": list(SPLITS),

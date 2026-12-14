@@ -7,7 +7,7 @@ candle where their last swing is CONFIRMED (same rule as the other harmonics). C
 """
 from . import detector, lookback, tgt
 from .chartpatterns import MAX_AGE, MIN_SPAN, _dedupe, _swings
-from .bigpatterns import HARM_TOL, _in, _near, _recent, _retrace_targets
+from .bigpatterns import _in, _near, _recent, _retrace_targets
 
 BROAD_MARGIN_ATR = 0.5      # each new high (low) must beat the one before by this much (ATR)
 DIAMOND_MARGIN_ATR = 0.5    # the middle swings must stick out of their neighbours by this much (ATR)

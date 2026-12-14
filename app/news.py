@@ -11,7 +11,6 @@ markup and control characters, and only http/https links are kept.
 """
 import hashlib
 import html
-import json
 import re
 import threading
 import time

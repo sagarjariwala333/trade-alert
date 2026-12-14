@@ -315,7 +315,7 @@ def test_signal_found_counts_signals_in_the_last_candles():
     c = cx(r)
     last_close = int(c.t[-1]) + STEP
     assert run("signal_found", {"window": 3}, c) is False
-    pat = {"family": "F", "scale": "candle", "name": "Hammer", "bias": "bullish", "detail": "", "target": None, "past": {"n": 0}, "web": {"status": "off"}}
+    pat = {"family": "F", "scale": "candle", "name": "Hammer", "bias": "bullish", "detail": "", "target": None, "past": {"n": 0}}
 
     def save(close_t, tf="1h", status="ok", pats=(pat,)):
         RN.save_analysis("BTCUSDT", tf, close_t, {"symbol": "BTCUSDT", "tf": tf, "close_t": close_t, "close_label": "x", "next_close_label": "y",
@@ -332,7 +332,7 @@ def test_signal_found_ignores_empty_failed_and_other_timeframe_analyses():
     from app import runner as RN
     c = cx(series(60, 2))
     last_close = int(c.t[-1]) + STEP
-    pat = {"family": "F", "scale": "candle", "name": "Hammer", "bias": "bullish", "detail": "", "target": None, "past": {"n": 0}, "web": {"status": "off"}}
+    pat = {"family": "F", "scale": "candle", "name": "Hammer", "bias": "bullish", "detail": "", "target": None, "past": {"n": 0}}
     for tf, st, pats in (("1h", "ok", []), ("1h", "error", [pat]), ("4h", "ok", [pat])):
         RN.save_analysis("BTCUSDT", tf, last_close, {"symbol": "BTCUSDT", "tf": tf, "close_t": last_close, "status": st, "patterns": pats, "price": 1.0})
         assert run("signal_found", {"window": 3}, c) is False, (tf, st, len(pats))

@@ -74,9 +74,7 @@ def test_close_scans_once_and_tells_the_watchers(env):
     a, b = two_people()
     told = []
 
-    def fake_web(symbol, tf, pattern, detail, close_label, session=None):
-        return {"status": "ok", "up": 50.0, "down": 30.0, "sideways": 20.0, "basis": "t"}
-    rn = RN.Runner(session=fake, web_fn=fake_web, notifier=lambda p: told.append((p["symbol"], p["tf"], p["close_t"])))
+    rn = RN.Runner(session=fake, notifier=lambda p: told.append((p["symbol"], p["tf"], p["close_t"])))
     rn.retry_sleep = 0
     rn.now_ms = lambda: fake.now_ms
     step = config.tf_ms("1h")
@@ -100,7 +98,7 @@ def test_real_dispatch_reaches_only_watchers_of_that_combo(env, monkeypatch):
     users.add_push(b["id"], "https://push.example/b", sub["p256dh"], sub["auth"])
     p = {"symbol": "BTCUSDT", "tf": "1h", "close_t": 7, "close_label": "x", "price": 1.0, "status": "ok",
          "patterns": [{"name": "Doji", "family": "Candlestick", "bias": "neutral", "detail": "", "target": None,
-                       "past": {"n": 0}, "web": {"status": "off"}}]}
+                       "past": {"n": 0}}]}
     monkeypatch.setattr(config, "VAPID_SUBJECT", "mailto:o@example.com")
     push = FakeNet()
     notify.dispatch(p, push, FakeNet())
